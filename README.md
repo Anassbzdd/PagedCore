@@ -14,10 +14,13 @@ with matching greedy choices and zero failures/errors/skips. Actual prompt
 lengths include 37/73/111/145; source hashes and raw logit/KV tensors are retained.
 Historical v2 failures keep their original conclusions.
 
-The current gate is **P5.6 end-to-end paged generation**, then **P5.7 batched
-workspace and CUDA page-reuse ordering**. Continuous batching, the worker,
-HTTP/SSE, deployment, model-quality evaluation and performance comparisons remain
-planned. This finite paging-suite pass does not establish those capabilities.
+The [November 22 T4 review](docs/validation/2026-11-22-paged-generation-t4-review.md)
+closes **P5.6 generation behavior**. All six outputs and stop reasons matched.
+Eight logit comparisons exceeded the notebook's bound and remain recorded.
+The [November 22 workspace review](docs/validation/2026-11-22-paged-workspace-t4-review.md)
+closes **P5.7** for the tested pool, active limit and memory margin.
+**P6.1 request records and bounded queues** pass their CPU tests. The worker,
+HTTP/SSE, deployment, model-quality evaluation and performance comparisons remain planned.
 See [current status](docs/STATUS.md) and [the phase map](docs/VALIDATION_PLAN.md#build-order).
 
 ## Development setup

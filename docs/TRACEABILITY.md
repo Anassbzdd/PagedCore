@@ -1,14 +1,14 @@
 # MVP acceptance traceability
 
 This table maps [MVP acceptance criteria](SPEC.md#acceptance-criteria) to their
-implementation owners, current support and remaining evidence. The frozen paging criterion AC-04 now has complete T4 evidence; broader final acceptance remains open because generation, workspace, independent model quality and service gates remain unfinished.
-The current gate is [Phase 5](STATUS.md#next-implementation-gate).
+implementation owners, current support and remaining evidence. The frozen paging criterion AC-04 now has complete T4 evidence; broader final acceptance remains open because independent model quality and service gates remain unfinished.
+The current gate is [Phase 6](STATUS.md#next-implementation-gate).
 Task IDs are defined in the public [phase map](VALIDATION_PLAN.md#build-order).
 A `pending` path names intended evidence, not a file that already exists.
 
 | ID | Acceptance criterion | Owners | Current evidence and remaining checks | Final evidence |
 |---|---|---|---|---|
-| AC-01 | Independent FP64/component correctness; blocking FP32 paging accuracy; held-out cached-decode quality versus same-checkpoint vLLM | P3.4–P3.6 (historical), P5.3, P5.6; additional AC-01 evaluation | [Dense T4 comparisons](validation/2026-10-27-phase4-review.md) establish the historical foundation; revised paging acceptance follows [NUMERICAL_POLICY.md](NUMERICAL_POLICY.md) with historical v2 failures retained. The [complete November 16 v3 run](validation/2026-11-16-v3-complete-t4-review.md) passes all 45 integrated comparisons at actual requested lengths, closing P5.3/P5.4. Independent model coverage gaps and the quality/fidelity evaluator remain planned; pilot-justified margins/counts must freeze before held-out evaluation | `results/validation/decoder-accuracy.json` (pending) |
+| AC-01 | Independent FP64/component correctness; blocking FP32 paging accuracy; held-out cached-decode quality versus same-checkpoint vLLM | P3.4–P3.6 (historical), P5.3, P5.6; additional AC-01 evaluation | [Dense T4 comparisons](validation/2026-10-27-phase4-review.md) establish the historical foundation; revised paging acceptance follows [NUMERICAL_POLICY.md](NUMERICAL_POLICY.md) with historical v2 failures retained. The [complete November 16 v3 run](validation/2026-11-16-v3-complete-t4-review.md) passes all 45 integrated comparisons at actual requested lengths, closing P5.3/P5.4. The [November 22 generation review](validation/2026-11-22-paged-generation-t4-review.md) closes P5.6 for exact generation behavior and retains eight score failures. Independent model coverage gaps and the quality/fidelity evaluator remain planned; pilot-justified margins/counts must freeze before held-out evaluation | `results/validation/decoder-accuracy.json` (pending) |
 | AC-02 | KV allocation/reuse/isolation/cleanup; bounded queues/active requests; cancellation and slow-consumer safety | P4.5–P4.6, P6.4, P6.7–P6.8, P7.5, P7.7, P8.7 | [Allocator unit tests](../tests/unit/test_kv_cache.py), [property model](../tests/unit/test_kv_cache_properties.py) and [T4 storage tests](../tests/gpu/test_kv_pool_cuda.py) pass; scheduler, transport and lifecycle tests remain pending | `results/validation/resource-lifecycle.json` (pending) |
 | AC-03 | A second request joins while the first is decoding | P6.3, P6.7 | `tests/integration/test_continuous_batching.py` (pending) | `results/validation/continuous-batching.json` (pending) |
 | AC-04 | Poisoned fragmented KV matches the independent owned reference; traces prove block-table reads without full-history gather | P5.4–P5.5 | [Complete v3 T4 review](validation/2026-11-16-v3-complete-t4-review.md): all 45 frozen numerical/greedy comparisons, poisoned fragmentation and guarded traversal pass; wider generation/workspace remain separate | [Retained structured audit](../results/validation/2026-11-16/v3-accuracy-complete-t4-review.json) |
@@ -28,10 +28,10 @@ evidence closes artifact delivery. Follow the
 | Contract | Owners | Evidence content |
 |---|---|---|
 | Environment attribution | P1.5–P1.6, P9.2 | Actual setup/commands, source/lock hashes, selected GPU identity, CUDA repeatability and test counts; retained for the allocator revision |
-| Bounded worker-to-loop delivery and terminal order | P6.1, P6.4–P6.5, P6.7–P6.8, P7.4–P7.7 | Stalled/closed loop, lost wakeups, last-token/done, cancellation and blocked-send tests (pending) |
+| Bounded worker-to-loop delivery and terminal order | P6.1, P6.4–P6.5, P6.7–P6.8, P7.4–P7.7 | [CPU request tests](../tests/unit/test_requests.py) cover stalled/closed loops, notification rearming, cancellation and draining buffered tokens after successful generation. Worker integration and HTTP done/blocked-send tests remain pending |
 | Ingress bounds and raw-prompt contract | P2.3–P2.4, P7.2–P7.3, P7.7 | Fixtures/special-token checks exist; body/tokenizer bounds, strict HTTP schema and error envelopes remain pending |
-| Safe CUDA reuse and shutdown | P5.7, P6.4, P6.10, P7.1, P8.5–P8.7 | Allocator owning-stream guard passes; integrated access/reuse ordering, graceful zero ownership and forced escalation remain pending |
-| Measurements and memory | P2.1, P3.7, P5.7, P6.9, P8.2–P8.6 | Synthetic clocks/timing math and dense T4 workspace exist; bounded live instrumentation and paged/batched/service memory remain pending |
+| Safe CUDA reuse and shutdown | P5.7, P6.4, P6.10, P7.1, P8.5–P8.7 | [T4 reuse review](validation/2026-11-22-paged-workspace-t4-review.md) verifies ordering and the isolated abort control. Service fault handling and shutdown remain pending |
+| Measurements and memory | P2.1, P3.7, P5.7, P6.9, P8.2–P8.6 | [T4 workspace review](validation/2026-11-22-paged-workspace-t4-review.md) verifies paged/batched workspace for the tested defaults. Live instrumentation and service memory remain pending |
 | Comparable benchmarks and mechanism coverage | P10.1–P10.9, P11.1–P11.7 | Dispatch lag, granularity, terminal/deadline accounting, sampled memory and labeled mechanism experiments (pending) |
 
 HF comparisons are optional diagnostics, not hidden acceptance requirements.

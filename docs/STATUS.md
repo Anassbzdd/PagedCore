@@ -1,9 +1,8 @@
 # Implementation and evidence status
 
-Updated November 20, 2026. **The current gate is P5.6, end-to-end paged
-generation.** P5.3 batched one-token decode and P5.4 guarded page traversal
-passed the frozen v3 suite. P5.7 workspace and CUDA page-reuse ordering follow
-generation.
+Updated November 23, 2026. **The current gate is P6.2, credit-based admission.**
+Phase 5 is complete for its tested scope. P5.6 retains the
+reported score differences.
 
 ## Current evidence
 
@@ -13,6 +12,7 @@ generation.
 | Reservation-aware KV allocator | [Phase 4 T4 review](validation/2026-10-27-phase4-review.md) at clean commit `986392e`, plus storage, ownership and cleanup checks in the November 16 run. |
 | Paged prefill and one-token batched decode | [November 16 T4 review](validation/2026-11-16-v3-complete-t4-review.md). 830 CPU tests and ten required GPU tests passed. |
 | Page traversal and numerical comparison | All 45 logit and KV comparisons and all 45 greedy choices passed on common reference-token histories. The suite checked shuffled pages, poisoned unrelated pages, rollback/retry, stable storage and exact cached history. |
+| Request records and bounded queues | November 23 [CPU tests](../tests/unit/test_requests.py) pass for the [runtime records](../src/pagedcore/requests.py), covering queue limits, cancellation, stalled/closed loops and terminal ordering. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -23,19 +23,28 @@ sets integrated logit tolerances at 0.02 and accumulated KV tolerances at 0.01,
 with independent attention at 0.002 and exact greedy and storage checks.
 
 The November 20 cleanup checked the notebook builder on CPU and clarified
-the reproduction instructions. The November 16 run remains the latest T4
-paging evidence. See [retaining a new run](../results/README.md#retaining-a-new-run)
+the reproduction instructions. The November 16 run remains the accepted T4
+paging-suite evidence. See [retaining a new run](../results/README.md#retaining-a-new-run)
 for the exact replay notebook and the command to package changed source.
 
 ## Next implementation gate
 
 - **P5.6** compares full paged and contiguous-reference generation for single
   and multiple requests, reused pages, end-of-sequence stopping and the output
-  limit.
-- **P5.7** measures maximum-active decode workspace and long prefill pressure on
-  T4. It also verifies CUDA stream ordering before pages are reused.
-- The worker, FIFO admission, HTTP/SSE, independent model coverage, held-out
-  quality, benchmarks and release remain open. [Validation plan](VALIDATION_PLAN.md#build-order)
+  limit. The [generation runner](../scripts/check_paged_generation.py) and
+  [Kaggle procedure](../results/README.md#end-to-end-generation-on-t4) are prepared
+  as of November 20. In the [November 22 T4 run](validation/2026-11-22-paged-generation-t4-review.md),
+  all six token sequences and stop reasons matched and all four waves released
+  their cache resources. The single-request and 256-token cases exceeded the
+  v3 logit bound at eight positions. The owner accepted the behavior check and
+  retained the notebook's failed score result as a numerical follow-up.
+- **P5.7** passed in the [November 22 T4 review](validation/2026-11-22-paged-workspace-t4-review.md).
+  Peak PyTorch reserved growth over the pool baseline was 1,184 MiB inside the
+  1,536 MiB margin. All four memory workloads and both reuse checks passed.
+- **P6.2** connects the FIFO head and active-slot limit to the existing KV
+  credit ledger. The worker loop, cleanup, HTTP/SSE, independent model coverage,
+  held-out quality, benchmarks and release remain open.
+  [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 
 ## Saved T4 observations

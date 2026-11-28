@@ -6,8 +6,10 @@ This is the required target architecture. Owned weights, dense math components,
 single-sequence contiguous prefill/decode, prompt writes into paged storage, the
 KV pool, its reservation-aware allocator, single-query paged attention and
 batched one-token paged decode exist. The frozen paging suite passes on T4 under
-the v3 policy. The next gates are paged generation, batched workspace and CUDA
-page-reuse ordering. The worker and HTTP service remain planned.
+the v3 policy. The finite end-to-end generation behavior check is complete.
+The batched workspace and CUDA page-reuse checks passed on T4. Request records
+and bounded queues pass their CPU tests. The worker loop and HTTP service
+remain planned.
 [STATUS.md](STATUS.md) distinguishes delivered code from evidence and planned work.
 
 ## Core design decision
@@ -128,7 +130,8 @@ decode, the primitive reads a completed staged layer through `iter_layer_blocks`
 other layers' unpublished slots cannot be read. The staged iterator and
 normalize-before-values path passed the
 [November 16 T4 paging suite](validation/2026-11-16-v3-complete-t4-review.md).
-Batched workspace and CUDA page-reuse ordering remain open.
+The [November 22 workspace review](validation/2026-11-22-paged-workspace-t4-review.md)
+validates batched workspace and same-stream reuse for the tested configuration.
 
 Integrated decode uses the FP32 normalize-before-values path above. Scores, scaling,
 normalization and weighted values remain FP32 until the final attention output
@@ -433,8 +436,22 @@ credits and rejects nonpositive or noninteger values, including booleans;
 `BlockTable` records physical IDs in logical order. `CapacityCounts` rejects
 negative or noninteger counts, including booleans, and broken aggregate block
 equations. `validate_request_transition` checks state changes without mutating
-state. Request mutation, per-request accounting, cleanup, publication,
-serialization, and instrumentation remain work for their owning gates.
+state.
+
+[`requests.py`](../src/pagedcore/requests.py) implements the runtime record
+for already-validated input. Pending insertion checks its bound and changes the
+request to pending under the queue lock. The active registry is worker-owned
+and holds each slot until explicit removal after cleanup. Credit acquisition
+and cleanup still need worker integration.
+
+The request lock orders cancellation, publication and terminal resolution.
+The first cancellation signal prevents further publication and wins over a
+racing normal completion. The consumer reads accepted tokens in order until
+the mailbox is empty and generation is terminal. It can also await the
+terminal future independently. Cancellation or failure discards buffered
+tokens. The event loop owns the token-ready event and terminal future; the
+worker only schedules a coalesced notification. The HTTP adapter will handle
+transport closure and streaming.
 
 ```
 received → validated → pending → admitted → prefilling → decoding → completed

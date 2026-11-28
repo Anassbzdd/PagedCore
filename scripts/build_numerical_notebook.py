@@ -36,6 +36,35 @@ ACCURACY_RUN = r"""
         print("PAGED ACCURACY:", summary["status"], summary.get("reason", ""), flush=True)
 """
 
+WORKSPACE_RUN = r"""
+    required_cases = {"workspace": (0, "passed"), "reuse": (0, "passed"),
+                      "unsafe-boundary": (42, "injected_unsafe_boundary")}
+    outcomes = {}
+    for case, (expected_exit, expected_status) in required_cases.items():
+        report_path = evidence / (case + ".json")
+        run(case, [str(python), "-m", "scripts.check_paged_workspace", case,
+                   "--output", str(report_path)])
+        report = json.loads(report_path.read_text()) if report_path.is_file() else {}
+        outcomes[case] = (
+            commands[-1]["returncode"] == expected_exit and report.get("status") == expected_status
+        )
+        if case == "unsafe-boundary":
+            outcomes[case] = (
+                outcomes[case]
+                and report.get("old_read_pending_at_release_boundary") is True
+                and report.get("old_owner_released") is False
+                and report.get("new_owner_admitted") is False
+                and report.get("capacity_at_injected_boundary", {}).get("owned_blocks") == 1
+            )
+    (evidence / "workspace-summary.json").write_text(
+        json.dumps({"status": "passed" if all(outcomes.values()) else "failed",
+                    "checks": outcomes}, indent=2)
+    )
+    print("Workspace checks:", outcomes, flush=True)
+    if not all(outcomes.values()):
+        raise RuntimeError("A workspace or reuse check failed; inspect the retained reports")
+"""
+
 BOOTSTRAP = r"""
 import base64
 import hashlib
@@ -173,6 +202,8 @@ def build(
     output: Path,
     *,
     accuracy: bool = False,
+    generation: bool = False,
+    workspace: bool = False,
     two_token: bool = False,
     layer_trace: bool = False,
     prompt_tokens: int = 1,
@@ -183,7 +214,7 @@ def build(
     if prompt_tokens not in (1, 15) or (prompt_tokens != 1 and not layer_trace):
         raise ValueError("15-token mode requires a layer trace")
     two_token = two_token or layer_trace
-    if accuracy and two_token:
+    if sum((accuracy, generation, workspace, two_token)) > 1:
         raise ValueError("choose one notebook mode")
     paths = []
     for directory in ("src", "scripts", "tests", "docs"):
@@ -205,7 +236,7 @@ def build(
             "LICENSE",
         )
     )
-    if not (accuracy or two_token):
+    if not (accuracy or generation or workspace or two_token):
         paths.extend(
             ROOT / name
             for name in (
@@ -284,13 +315,21 @@ def build(
         f"SNAPSHOT_SHA256 = {hashlib.sha256(payload).hexdigest()!r}\n"
     )
     code = textwrap.dedent(BOOTSTRAP).lstrip().replace("# SOURCE_CONSTANTS", constants)
-    if accuracy or two_token:
+    if accuracy or generation or workspace or two_token:
         code = code.replace(
             '"--python", "3.11"', '"--python", (source / ".python-version").read_text().strip()'
         )
         start = code.index('    with zipfile.ZipFile(source / "results/validation/')
         end = code.index('    (evidence / "source-after.json")', start)
         commands = ACCURACY_RUN
+        if generation:
+            commands = commands[: commands.index('    run("cpu-tests"')]
+            commands += """    run("generation", [str(python), "-m", "scripts.check_paged_generation",
+         "--output", str(evidence / "generation-report.json")], required=True)
+    print("All generation comparisons passed. Download the ZIP for review.")
+"""
+        if workspace:
+            commands = commands[: commands.index('    run("cpu-tests"')] + WORKSPACE_RUN
         if two_token:
             commands = commands[: commands.index('    run("lint"')]
             module = (
@@ -312,6 +351,18 @@ def build(
             "Diagnostic collection, not decoder release acceptance",
             "Paged-decoder accuracy validation, not full release acceptance",
         )
+        if generation:
+            code = code.replace("pagedcore-accuracy-", "pagedcore-generation-")
+            code = code.replace(
+                "Paged-decoder accuracy validation, not full release acceptance",
+                "Free-running paged generation accuracy on the pinned T4",
+            )
+        if workspace:
+            code = code.replace("pagedcore-accuracy-", "pagedcore-workspace-")
+            code = code.replace(
+                "Paged-decoder accuracy validation, not full release acceptance",
+                "Paged workspace and CUDA page-reuse validation on the pinned T4",
+            )
         if two_token:
             code = code.replace("pagedcore-accuracy-", "pagedcore-two-token-")
             code = code.replace(
@@ -356,6 +407,43 @@ dependencies, math policy, raw tensors and partial failures go into **one ZIP** 
 Failures are expected evidence; a completed collection is not a parity pass.
 No runtime reducer or score repair is selected by this notebook. The full T4
 collector, end-to-end generation, workspace and CUDA reuse gates remain separate.
+"""
+    if generation:
+        intro = """# PagedCore end-to-end generation on T4
+
+Enable **Internet** and select **GPU T4** in a fresh Kaggle notebook. Click **Run All**.
+The exact source and environment lockfile are embedded.
+
+The paged decoder and owned contiguous FP32-attention reference each generate
+their own continuation from public fixture prompts. The run checks one request,
+a shrinking batch of mixed lengths, reused physical pages, EOS, and a 256-token
+output limit. The report records both outcomes, the first differing token
+position, and v3 score comparisons on matching histories.
+
+Download the `pagedcore-generation-*.zip` from Kaggle Output even on failure.
+It contains the generation report or failure log, source hashes, environment,
+and actual commands. Memory capacity, CUDA page-reuse ordering under load, and
+serving have separate validation gates.
+"""
+    if workspace:
+        intro = """# PagedCore batched workspace and CUDA page reuse on T4
+
+Use a fresh Kaggle session with **Internet** and **GPU T4**. Click **Run All**.
+The notebook embeds the project source and installs the locked dependencies.
+
+- **Workspace** uses the configured 8,192 MiB pool. It runs real paged decode
+  for 32 requests at a page boundary and near 2,048 tokens. It then runs a
+  2,047-token prefill while the other 31 requests keep their cached history.
+- **Reuse** makes two requests share the same physical page in sequence. The
+  new write is queued while an old read is pending, then the test checks both
+  decoded results and both versions of the page.
+- **Unsafe boundary** injects a failure in an isolated validation process.
+  Expected exit 42 means that process stopped before releasing the old page
+  or admitting a new owner. This exercises an injected validation boundary.
+  The future serving worker has its own failure and shutdown tests.
+
+Download the `pagedcore-workspace-*.zip` from Kaggle Output even if a check fails.
+The ZIP includes memory peaks, samples, reuse checks, a summary and setup logs.
 """
     if accuracy:
         intro = """# PagedCore FP32 paging accuracy
@@ -705,6 +793,16 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="build the accuracy collector in results/local/ unless --output is set",
     )
+    modes.add_argument(
+        "--generation",
+        action="store_true",
+        help="build the end-to-end paged generation notebook in results/local/",
+    )
+    modes.add_argument(
+        "--workspace",
+        action="store_true",
+        help="build the paged workspace and CUDA reuse notebook in results/local/",
+    )
     modes.add_argument("--two-token", action="store_true", help="build the minimal decode probe")
     modes.add_argument(
         "--layer-trace", action="store_true", help="trace all two-token decoder layers"
@@ -719,6 +817,10 @@ def main(argv: list[str] | None = None) -> None:
         notebooks = ROOT / "notebooks"
         if args.accuracy:
             output = ROOT / "results/local/paged_decode_accuracy.ipynb"
+        elif args.generation:
+            output = ROOT / "results/local/paged_generation_t4.ipynb"
+        elif args.workspace:
+            output = ROOT / "results/local/paged_workspace_t4.ipynb"
         elif args.scalar_control:
             output = notebooks / "sixteen_token_scalar_control.ipynb"
         elif args.layer_trace:
@@ -731,6 +833,8 @@ def main(argv: list[str] | None = None) -> None:
     build(
         output,
         accuracy=args.accuracy,
+        generation=args.generation,
+        workspace=args.workspace,
         two_token=args.two_token,
         layer_trace=args.layer_trace,
         prompt_tokens=args.prompt_tokens,

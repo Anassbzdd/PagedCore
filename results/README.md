@@ -8,7 +8,9 @@ There are no serving benchmarks or vLLM comparison results yet.
 
 | Scope | Retained evidence | Boundary |
 |---|---|---|
-| Complete November 16 v3 paging accuracy | [Review](../docs/validation/2026-11-16-v3-complete-t4-review.md), [audit](validation/2026-11-16/v3-accuracy-complete-t4-review.json), [raw ZIP](validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip) | 830 CPU / ten T4 GPU passes, zero failures/errors/skips. All 45 numerical/greedy comparisons pass at actual requested lengths. P5.3/P5.4 complete under v3; generation, workspace/ordering, quality and release remain open |
+| November 22 workspace and CUDA page reuse | [Review](../docs/validation/2026-11-22-paged-workspace-t4-review.md), [raw ZIP](validation/2026-11-22/pagedcore-workspace-qt3ndsf_.zip) | P5.7 passed on T4 with the configured 32 slots, 8,192 MiB pool and 1,536 MiB margin. Service memory and worker fault handling remain separate |
+| November 22 free-running generation | [Review](../docs/validation/2026-11-22-paged-generation-t4-review.md), [raw ZIP](validation/2026-11-22/pagedcore-generation-dqszdegg.zip) | All six token sequences and stop reasons match on T4. P5.6 generation behavior accepted. Eight score comparisons exceed the v3 bound, and the original notebook verdict remains failed |
+| Complete November 16 v3 paging accuracy | [Review](../docs/validation/2026-11-16-v3-complete-t4-review.md), [audit](validation/2026-11-16/v3-accuracy-complete-t4-review.json), [raw ZIP](validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip) | 830 CPU / ten T4 GPU passes, zero failures/errors/skips. All 45 numerical/greedy comparisons pass at actual requested lengths. P5.3/P5.4 complete under v3. Workspace/ordering, quality and release remain open |
 | November 16 v3 paging accuracy | [Review](../docs/validation/2026-11-16-v3-accuracy-t4-review.md), [audit](validation/2026-11-16/v3-accuracy-t4-review.json), [raw ZIP](validation/2026-11-16/pagedcore-accuracy-036a7n6u.zip) | 829 CPU / nine GPU passes. Single/mixed/fragmented pass; long-layout fixture truncates to 49 tokens and stops. All 37 retained logit/KV pairs pass numerical limits; incomplete historical run superseded by the complete v3 result above |
 | Normalize-before-values T4 accuracy | [Review](../docs/validation/2026-11-13-normalize-first-accuracy-t4-review.md), [audit](validation/2026-11-13/normalize-first-accuracy-t4-review.json), [raw ZIP](validation/2026-11-13/pagedcore-accuracy-p6ts13rg.zip) | 767 CPU / six GPU passes; two-token logits exact, but all four integrated cases still fail at longer histories; only six of 45 rows, P5.3 remains open |
 | Common-input attention replay | [Review](../docs/validation/2026-11-13-common-input-t4-review.md), [audit](validation/2026-11-13/common-input-t4-review.json), [raw ZIP](validation/2026-11-13/pagedcore-common-input-twucs6i0.zip) | 44 cases, exact native replay; both archived attention paths meet attention tolerance. Two-token history only; does not validate newer normalize-first changes or close P5.3 |
@@ -63,6 +65,53 @@ tensors and decoded text from the checked-in public fixtures, as required by the
 [oracle contract](../docs/VALIDATION_PLAN.md#oracle-harness). Never publish private
 request content or credentials. Retain actual commands, source/lock identity,
 device/configuration details, test counts and limitations with each artifact.
+
+## End-to-end generation on T4
+
+Build the standalone generation notebook from the repository root with the
+development extras installed.
+
+```bash
+uv run --no-sync python -m scripts.build_numerical_notebook --generation
+```
+
+Upload `results/local/paged_generation_t4.ipynb` to a fresh Kaggle session.
+Enable Internet, select a T4 accelerator, and choose **Run All**. Download
+the `pagedcore-generation-*.zip` from Kaggle Output even if a check fails.
+The report records both free-running token sequences, stop reasons, first
+divergences, logit errors for common histories, physical page reuse and cleanup.
+The notebook verdict applies its original combined token and score checks.
+See the [P5.6 generation criterion](../docs/NUMERICAL_POLICY.md#end-to-end-generation-acceptance)
+for the owner-approved behavior gate.
+
+## Paged workspace and CUDA reuse on T4
+
+Build the standalone notebook with the development extras installed.
+
+```bash
+uv run --no-sync python -m scripts.build_numerical_notebook --workspace
+```
+
+Upload `results/local/paged_workspace_t4.ipynb` to a fresh Kaggle session,
+enable Internet and a T4, then choose **Run All** and download the
+`pagedcore-workspace-*.zip` even if a check fails.
+
+- `workspace.json` measures the real pool with 32 active decodes at cache
+  lengths 2,032 and 2,047. It repeats a 2,047-token paged prefill while 31
+  histories remain resident. One real weight projection seeds the histories
+  for these memory workloads. PyTorch reports allocator peaks, and
+  device-free memory samples are taken at synchronized boundaries.
+- `reuse.json` checks that an old read is still pending after a new write
+  has been queued for the same physical page. It also checks old and new
+  page data against separate baselines and rejects a foreign-stream release.
+- `unsafe-boundary.json` records a deliberate fault before release, in a
+  separate process. The collector expects exit 42 and evidence that the old
+  owner still holds the page and no new owner was admitted. This checks the
+  validation driver's abort path. Serving worker failure handling has a
+  separate lifecycle gate.
+
+The summary requires all three checks. Review the memory peaks, allocator
+counters, ordering observations and GPU/source identity before updating P5.7.
 
 ## Cleanup boundary
 

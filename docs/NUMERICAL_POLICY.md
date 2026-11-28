@@ -11,7 +11,7 @@ Historical HF results retain their original conclusions; optional comparisons us
 | Area | Required evidence | Current boundary |
 |---|---|---|
 | Attention mathematics | Independent FP64 on identical Q/K/V: masks, GQA, difficult scores, boundaries and long context | Current FP64 component and frozen v3 integration suite pass in the complete November 16 T4 review |
-| Paging | Shuffled pages, poisoned unrelated pages, exact old slots, correct writes, isolation, rollback/retry, stable pool, cleanup and no full-history gather | P5.3/P5.4 complete under v3; end-to-end generation and workspace/stream ordering remain open |
+| Paging | Shuffled pages, poisoned unrelated pages, exact old slots, correct writes, isolation, rollback/retry, stable pool, cleanup and no full-history gather | P5.3/P5.4 complete under v3; P5.6 generation behavior accepted with score failures recorded; workspace and stream ordering pass on the tested T4 configuration |
 | Model implementation | Independent normalization, RoPE, projections, masking, positions and cache semantics | Partial CPU coverage; gaps below remain release work |
 | Model quality | Held-out next-token loss/perplexity and fixed tasks against the same checkpoint in established vLLM | Planned: no evaluator, frozen data, margins or result yet |
 | Distribution fidelity | KL and top-1 agreement on identical histories with complete aligned probabilities | Planned; existing logit metrics are not KL or quality evidence |
@@ -45,7 +45,7 @@ bound or a universal FP16 error guarantee. The [decision and evidence](validatio
 explain calibration and limitations. Old v2 failures stay failed under v2;
 changing this policy does not close P5.3 without a new T4 pass.
 
-The [complete November 16 T4 review](validation/2026-11-16-v3-complete-t4-review.md) now satisfies that frozen suite: all 45 numerical/greedy comparisons, 830 CPU tests and ten required GPU tests pass. P5.3/P5.4 are complete for this source and policy. P5.6 generation, P5.7 workspace/ordering and independent quality/model coverage remain separate open gates.
+The [complete November 16 T4 review](validation/2026-11-16-v3-complete-t4-review.md) now satisfies that frozen suite: all 45 numerical/greedy comparisons, 830 CPU tests and ten required GPU tests pass. P5.3/P5.4 are complete for this source and policy. P5.6 follows the generation criterion below. The [November 22 workspace review](validation/2026-11-22-paged-workspace-t4-review.md) closes P5.7. Independent quality/model coverage remains open.
 
 November 14 implementation experiment, authorized by the owner: an explicit
 FlashInfer 0.2.5 decode adapter may be evaluated with the same independent FP64,
@@ -104,6 +104,22 @@ v1/v2 evidence unchanged. Diagnostic scripts retain the old `5e-3` logit scale.
 Maximum error, RMS, normalized RMS (`RMS(error)/max(RMS(reference),1)`), tolerance
 ratio and top-1 margin are diagnostics alongside the existing hard assertions.
 
+## End-to-end generation acceptance
+
+November 22, 2026, owner decision after review of the T4 run. P5.6 requires exact
+selected and emitted token IDs and matching stop reasons against the contiguous
+FP32-attention reference on the tested free-running cases. The run must exercise
+one request, a shrinking mixed-length batch, EOS, the output limit, physical
+page reuse and complete cleanup. Retain common-history score comparisons and
+report every bound violation. The v3 logit limit remains blocking for the
+frozen paging suite. For P5.6 it is a diagnostic because the generation check
+verifies the sequence and stopping behavior over complete requests.
+
+The [November 22 T4 review](validation/2026-11-22-paged-generation-t4-review.md)
+satisfies the behavior criterion. Eight of 282 logit comparisons exceed the
+bound, and the original notebook's failed verdict is preserved. The cause of
+the score differences remains open.
+
 ## Model implementation coverage and gaps
 
 Required CPU checks include scalar/FP64 RMSNorm, independent half-pair RoPE,
@@ -123,8 +139,8 @@ add sparse MLP, residual, embedding/head and prefill/cached composition coverage
 without Transformers-derived expectations; ten new cases pass on CPU. Reduced
 MLP width and one active block among 22 synthetic layers do not establish a
 general checkpoint oracle. Broader full-component/MLP coverage,
-real-checkpoint long cached trajectories, paged EOS/maximum-output
-generation and quality evaluation remain release gaps. Historical dense HF passes
+real-checkpoint cached trajectory coverage and quality evaluation remain
+release gaps. Historical dense HF passes
 support only their recorded revisions and do not close these independent gaps.
 
 ## Model quality protocol (planned, required before release)

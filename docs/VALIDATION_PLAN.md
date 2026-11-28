@@ -15,7 +15,8 @@ owner-authorized November 16 revision freezes integrated logit `2e-2` and K/V
 remains `2e-3`. The prior T4 failures remain failures of their original policy;
 The [complete v3 T4 review](validation/2026-11-16-v3-complete-t4-review.md) closes P5.3/P5.4: 830 CPU and ten GPU passes, all 45 comparisons complete, zero failures/errors/skips.
 Quality against the same checkpoint in vLLM is a separate planned held-out gate,
-not a replacement numerical oracle. The earlier truncated long-layout fixture is corrected; actual 37/73/111/145-token prefixes now pass all three cached steps. Generation, workspace and broader release validation remain open.
+not a replacement numerical oracle. The earlier truncated long-layout fixture is corrected; actual 37/73/111/145-token prefixes now pass all three cached steps. Generation behavior and workspace have separate reviewed T4 results below.
+Broader release validation remains open.
 
 ## Build order
 
@@ -50,7 +51,7 @@ to their original source/contracts; new independent coverage gaps remain open.
 
 P4 remains complete at its recorded allocator boundary. P5.1 prompt writes and
 P5.2 standalone attention retain [October 30](validation/2026-10-30-p52-t4-review.md)
-and [October 31](validation/2026-10-31-p52-t4-review.md) T4 evidence. The [complete November 16 v3 run](validation/2026-11-16-v3-complete-t4-review.md) closes P5.3 integrated accuracy and P5.4 guarded traversal for the frozen suite. P5.6 paged generation and P5.7 workspace/safe reuse remain open. See [STATUS.md](STATUS.md).
+and [October 31](validation/2026-10-31-p52-t4-review.md) T4 evidence. The [complete November 16 v3 run](validation/2026-11-16-v3-complete-t4-review.md) closes P5.3 integrated accuracy and P5.4 guarded traversal for the frozen suite. The [November 22 generation review](validation/2026-11-22-paged-generation-t4-review.md) closes P5.6 generation behavior and retains eight score failures. The [November 22 workspace review](validation/2026-11-22-paged-workspace-t4-review.md) closes P5.7 for the tested defaults. See [STATUS.md](STATUS.md).
 The [superseded plan snapshot](validation/2026-11-11-superseded-validation-plan.md)
 preserves previous diagnostic instructions and conclusions. They are optional
 forensic reproduction, not additional active release requirements.
@@ -95,8 +96,9 @@ or vLLM scoring adapter is implemented yet. Historical HF comparisons are option
 ### Greedy parity
 
 Exact greedy choices remain required against the owned reference on the frozen
-paging suite. P5.6 separately covers real paged generation, EOS, maximum output and
-reuse. Universal token identity with HF/vLLM is not a requirement.
+paging suite. [P5.6 generation acceptance](NUMERICAL_POLICY.md#end-to-end-generation-acceptance)
+requires exact free-running outcomes, demonstrated page reuse and cleanup, and
+retained score diagnostics for the tested cases.
 
 ### Tolerance envelope
 
@@ -218,14 +220,16 @@ Capacity remains provisional until all of these have reviewed T4 evidence:
 2. **P5.7:** the implemented paged pool with maximum active batched decode, and
    long prefill while other sequences retain KV; include page-write/copy overlap
    and ordered page reuse. Measure actual paged code, not an unused reservation.
+   The [focused T4 procedure](../results/README.md#paged-workspace-and-cuda-reuse-on-t4)
+   records these workloads, allocator peaks and the isolated unsafe-boundary control.
 3. **P8.6/P8.7:** the actual maximum-context/32-active service workload and mixed
    cancellation/fault/soak runs, with allocator/device memory and cleanup checks.
 
 If those runs expose OOMs, retries or unsafe headroom, raise the margin or lower
 the pool/active limit and repeat the affected tests before freezing capacity.
 Changing the pool, margin or active limit invalidates the relevant capacity result.
-These later gates remain pending until integrated paged/batched and service
-evidence is retained.
+The November 22 review supplies the integrated paged/batched evidence. Final
+service memory and lifecycle evidence remains pending.
 
 ### Oracle harness
 

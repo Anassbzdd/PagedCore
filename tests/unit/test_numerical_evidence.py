@@ -214,21 +214,23 @@ def test_accuracy_notebook_cli_defaults_to_local_output(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "accuracy,two_token,layer_trace,prompt_tokens,scalar_control",
+    "mode,two_token,layer_trace,prompt_tokens,scalar_control",
     [
-        (False, False, False, 1, False),
-        (True, False, False, 1, False),
-        (False, True, False, 1, False),
-        (False, False, True, 1, False),
-        (False, False, True, 15, False),
-        (False, False, True, 15, True),
+        (None, False, False, 1, False),
+        ("accuracy", False, False, 1, False),
+        ("generation", False, False, 1, False),
+        ("workspace", False, False, 1, False),
+        (None, True, False, 1, False),
+        (None, False, True, 1, False),
+        (None, False, True, 15, False),
+        (None, False, True, 15, True),
     ],
 )
 @pytest.mark.parametrize("kaggle_available", [False, True])
 def test_notebook_source_identity_and_archive_survive_setup_failure(
     tmp_path,
     monkeypatch,
-    accuracy,
+    mode,
     two_token,
     layer_trace,
     prompt_tokens,
@@ -289,7 +291,9 @@ def test_notebook_source_identity_and_archive_survive_setup_failure(
     path = tmp_path / "evidence.ipynb"
     notebook.build(
         path,
-        accuracy=accuracy,
+        accuracy=mode == "accuracy",
+        generation=mode == "generation",
+        workspace=mode == "workspace",
         two_token=two_token,
         layer_trace=layer_trace,
         prompt_tokens=prompt_tokens,
@@ -301,9 +305,19 @@ def test_notebook_source_identity_and_archive_survive_setup_failure(
         assert len(cells) == 5
         assert re.search(r'"--prompt-tokens",\s*"15"', code)
         assert "prior-failure-controls.json" in code
-    if accuracy:
+    if mode == "accuracy":
         assert "scripts.export_paged_accuracy" in code
         assert "synthetic-controls" not in code
+    if mode == "generation":
+        assert "scripts.check_paged_generation" in code
+        assert "generation-report.json" in code
+        assert "scripts.export_paged_accuracy" not in code
+        assert "synthetic-controls" not in code
+    if mode == "workspace":
+        assert "scripts.check_paged_workspace" in code
+        assert "workspace-summary.json" in code
+        assert "injected_unsafe_boundary" in code
+        assert "scripts.export_paged_accuracy" not in code
     if two_token:
         assert "scripts.probe_two_token_decode" in code
         assert "gpu-regressions" not in code
@@ -359,7 +373,7 @@ def test_notebook_source_identity_and_archive_survive_setup_failure(
         if layer_trace
         else "pagedcore-two-token"
         if two_token
-        else ("pagedcore-accuracy" if accuracy else "pagedcore-evidence")
+        else f"pagedcore-{mode or 'evidence'}"
     )
     archive_path = next(output.glob(f"{prefix}-*.zip"))
     with ZipFile(archive_path) as archive:
