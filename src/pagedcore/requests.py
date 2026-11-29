@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from queue import Empty, Full, Queue
 from threading import Lock, current_thread
 from time import monotonic_ns
+from typing import TYPE_CHECKING
 
 from pagedcore.config import PagedCoreConfig
 from pagedcore.engine_types import (
@@ -17,12 +18,16 @@ from pagedcore.engine_types import (
     GenerationCompleted,
     GenerationFailed,
     GenerationTerminal,
+    KVReservation,
     MonotonicTimestamp,
     RequestId,
     RequestState,
     TokenEvent,
     validate_request_transition,
 )
+
+if TYPE_CHECKING:
+    from pagedcore.kv_cache import KVAllocator
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +37,12 @@ class RequestInput:
     prompt_ids: tuple[int, ...] = field(repr=False)
     max_new_tokens: int
     ignore_eos: bool
+
+    @property
+    def required_kv_blocks(self) -> int:
+        # Prefill selects the first token. Each later output caches one prior token.
+        cached_tokens = len(self.prompt_ids) + self.max_new_tokens - 1
+        return (cached_tokens + 15) // 16
 
 
 class GenerationRequest:
@@ -80,9 +91,12 @@ class GenerationRequest:
             self._transition(RequestState.PENDING)
             return True
 
-    def _mark_admitted(self) -> None:
+    def _mark_admitted(self) -> bool:
         with self._lock:
+            if self._cancellation is not None:
+                return False
             self._transition(RequestState.ADMITTED)
+            return True
 
     def start_prefill(self) -> None:
         with self._lock:
@@ -248,14 +262,53 @@ class ActiveRequests:
         self._check_worker()
         return len(self._requests) < self._limit
 
-    def add(self, request: GenerationRequest) -> None:
-        """Record admission after the caller grants KV credits."""
+    def try_admit_next(
+        self, pending: PendingRequests, allocator: KVAllocator
+    ) -> GenerationRequest | None:
+        if not self.has_slot():
+            return None
+        request = pending.peek()
+        if request is None or request.cancellation_reason is not None:
+            return None
+
+        credits = request.inputs.required_kv_blocks
+        capacity = allocator.capacity()
+        if credits > capacity.total_blocks:
+            pending.pop()
+            request.finish(
+                EngineError(
+                    ErrorCode.KV_CAPACITY_EXCEEDED,
+                    "Request exceeds total KV pool capacity",
+                )
+            )
+            return None
+        if credits > capacity.total_blocks - capacity.reserved_blocks:
+            return None
+
+        allocator.create(KVReservation(request.request_id, credits))
+        admitted = False
+        try:
+            admitted = self.add(request)
+        finally:
+            if not admitted:
+                allocator.release_all(request.request_id)
+        if not admitted:
+            return None
+
+        # Only this worker removes entries. Producer appends cannot change the head.
+        pending.pop()
+        return request
+
+    def add(self, request: GenerationRequest) -> bool:
+        """Record a granted reservation's admission unless cancellation won the race."""
         if not self.has_slot():
             raise RuntimeError("No active request slot available")
         if request.request_id in self._requests:
             raise ValueError("Request is already active")
-        request._mark_admitted()
+        if not request._mark_admitted():
+            return False
         self._requests[request.request_id] = request
+        return True
 
     def snapshot(self) -> tuple[GenerationRequest, ...]:
         self._check_worker()

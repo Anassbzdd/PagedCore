@@ -5,29 +5,47 @@ from time import monotonic_ns
 from unittest.mock import patch
 
 import pytest
+import torch
 
 from pagedcore.config import PagedCoreConfig
 from pagedcore.engine_types import (
+    CapacityCounts,
     EngineError,
     ErrorCode,
     FinishReason,
     GenerationCancelled,
     GenerationCompleted,
     GenerationFailed,
+    KVReservation,
     MonotonicTimestamp,
     RequestId,
     RequestState,
 )
+from pagedcore.kv_cache import KVAllocator
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
 
 pytestmark = pytest.mark.unit
 
 
-def make_request(config: PagedCoreConfig, name: str = "request") -> GenerationRequest:
-    return GenerationRequest(
-        RequestInput(RequestId(name), MonotonicTimestamp(monotonic_ns()), (1, 5), 8, False),
-        config,
+def make_request(
+    config: PagedCoreConfig,
+    name: str = "request",
+    *,
+    prompt_tokens: int = 2,
+    max_new_tokens: int = 8,
+) -> GenerationRequest:
+    inputs = RequestInput(
+        RequestId(name),
+        MonotonicTimestamp(monotonic_ns()),
+        (1,) * prompt_tokens,
+        max_new_tokens,
+        False,
     )
+    return GenerationRequest(inputs, config)
+
+
+def make_allocator(blocks: int) -> KVAllocator:
+    return KVAllocator(torch.empty((22, 2, blocks, 16, 4, 64), dtype=torch.float16))
 
 
 def start_prefill(config: PagedCoreConfig) -> GenerationRequest:
@@ -35,7 +53,7 @@ def start_prefill(config: PagedCoreConfig) -> GenerationRequest:
     pending = PendingRequests(config)
     assert pending.try_enqueue(request)
     assert pending.pop() is request
-    ActiveRequests(config).add(request)
+    assert ActiveRequests(config).add(request)
     request.start_prefill()
     return request
 
@@ -100,7 +118,7 @@ async def test_active_slot_stays_occupied_until_explicit_removal() -> None:
         assert pending.try_enqueue(request)
         assert pending.pop() is request
 
-    active.add(first)
+    assert active.add(first)
     assert active.snapshot() == (first,)
     assert first.state is RequestState.ADMITTED
     assert not active.has_slot()
@@ -115,8 +133,137 @@ async def test_active_slot_stays_occupied_until_explicit_removal() -> None:
 
     active.remove(first.request_id)
     assert active.has_slot()
-    active.add(second)
+    assert active.add(second)
     assert active.snapshot() == (second,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prompt_tokens", "max_new_tokens", "credits"),
+    [(1, 1, 1), (15, 2, 1), (16, 1, 1), (16, 2, 2), (17, 1, 2), (2047, 1, 128)],
+)
+async def test_admission_reserves_exact_maximum_kv_demand(
+    prompt_tokens: int, max_new_tokens: int, credits: int
+) -> None:
+    config = PagedCoreConfig()
+    pending = PendingRequests(config)
+    active = ActiveRequests(config)
+    allocator = make_allocator(credits)
+    request = make_request(config, prompt_tokens=prompt_tokens, max_new_tokens=max_new_tokens)
+    assert pending.try_enqueue(request)
+
+    assert active.try_admit_next(pending, allocator) is request
+
+    assert request.state is RequestState.ADMITTED
+    assert not pending
+    assert active.snapshot() == (request,)
+    assert allocator.block_table(request.request_id) == ()
+    assert allocator.capacity() == CapacityCounts(credits, credits, 0, credits, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_admission_preserves_fifo_during_credit_pressure() -> None:
+    config = PagedCoreConfig(max_active_sequences=3)
+    pending = PendingRequests(config)
+    active = ActiveRequests(config)
+    allocator = make_allocator(3)
+    resident = make_request(config, "resident")
+    head = make_request(config, "head", prompt_tokens=33)
+    follower = make_request(config, "follower")
+    assert all(pending.try_enqueue(request) for request in (resident, head, follower))
+    assert active.try_admit_next(pending, allocator) is resident
+    before = allocator.capacity()
+    assert before == CapacityCounts(3, 3, 0, 1, 1, 0)
+    assert active.has_slot()
+
+    assert active.try_admit_next(pending, allocator) is None
+    assert pending.peek() is head
+    assert len(pending) == 2
+    assert active.snapshot() == (resident,)
+    assert head.state is follower.state is RequestState.PENDING
+    assert allocator.capacity() == before
+    for request in (head, follower):
+        with pytest.raises(KeyError):
+            allocator.block_table(request.request_id)
+
+    resident.finish(ErrorCode.SERVER_SHUTDOWN)
+    allocator.release_all(resident.request_id)
+    active.remove(resident.request_id)
+    assert active.try_admit_next(pending, allocator) is head
+    assert pending.peek() is follower
+    assert active.snapshot() == (head,)
+    assert allocator.capacity() == CapacityCounts(3, 3, 0, 3, 1, 0)
+
+
+@pytest.mark.asyncio
+async def test_admission_waits_for_a_slot_when_credits_are_available() -> None:
+    config = PagedCoreConfig(max_active_sequences=1)
+    pending = PendingRequests(config)
+    active = ActiveRequests(config)
+    allocator = make_allocator(2)
+    first = make_request(config, "first")
+    second = make_request(config, "second")
+    assert pending.try_enqueue(first)
+    assert pending.try_enqueue(second)
+    assert active.try_admit_next(pending, allocator) is first
+
+    assert active.try_admit_next(pending, allocator) is None
+    assert pending.peek() is second
+    assert second.state is RequestState.PENDING
+    assert active.snapshot() == (first,)
+    assert allocator.capacity() == CapacityCounts(2, 2, 0, 1, 1, 0)
+
+    first.finish(ErrorCode.SERVER_SHUTDOWN)
+    allocator.release_all(first.request_id)
+    active.remove(first.request_id)
+    assert active.try_admit_next(pending, allocator) is second
+    assert allocator.capacity() == CapacityCounts(2, 2, 0, 1, 1, 0)
+    assert active.try_admit_next(pending, allocator) is None
+
+
+@pytest.mark.asyncio
+async def test_admission_rejects_a_head_that_cannot_fit_an_empty_pool() -> None:
+    config = PagedCoreConfig()
+    pending = PendingRequests(config)
+    active = ActiveRequests(config)
+    allocator = make_allocator(1)
+    oversized = make_request(config, "oversized", prompt_tokens=17)
+    follower = make_request(config, "follower")
+    assert pending.try_enqueue(oversized)
+    assert pending.try_enqueue(follower)
+
+    assert active.try_admit_next(pending, allocator) is None
+    assert not active.snapshot()
+    assert pending.peek() is follower
+    assert allocator.capacity() == CapacityCounts(1, 1, 0, 0, 0, 0)
+    terminal = await oversized.wait_terminal()
+    assert isinstance(terminal, GenerationFailed)
+    assert terminal.error.code is ErrorCode.KV_CAPACITY_EXCEEDED
+
+    assert active.try_admit_next(pending, allocator) is follower
+
+
+@pytest.mark.asyncio
+async def test_admission_rolls_back_credits_if_cancellation_wins() -> None:
+    config = PagedCoreConfig()
+    pending = PendingRequests(config)
+    active = ActiveRequests(config)
+    allocator = make_allocator(1)
+    request = make_request(config)
+    assert pending.try_enqueue(request)
+    reserve = allocator.create
+
+    def reserve_then_cancel(reservation: KVReservation) -> None:
+        reserve(reservation)
+        request.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+
+    with patch.object(allocator, "create", side_effect=reserve_then_cancel):
+        assert active.try_admit_next(pending, allocator) is None
+    assert pending.peek() is request
+    assert request.state is RequestState.PENDING
+    assert not active.snapshot()
+    assert allocator.capacity() == CapacityCounts(1, 1, 0, 0, 0, 0)
+    assert active.try_admit_next(pending, allocator) is None
 
 
 @pytest.mark.asyncio

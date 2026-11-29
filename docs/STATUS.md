@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated November 23, 2026. **The current gate is P6.2, credit-based admission.**
+Updated November 29, 2026. **The current gate is P6.3, the worker iteration.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -13,6 +13,7 @@ reported score differences.
 | Paged prefill and one-token batched decode | [November 16 T4 review](validation/2026-11-16-v3-complete-t4-review.md). 830 CPU tests and ten required GPU tests passed. |
 | Page traversal and numerical comparison | All 45 logit and KV comparisons and all 45 greedy choices passed on common reference-token histories. The suite checked shuffled pages, poisoned unrelated pages, rollback/retry, stable storage and exact cached history. |
 | Request records and bounded queues | November 23 [CPU tests](../tests/unit/test_requests.py) pass for the [runtime records](../src/pagedcore/requests.py), covering queue limits, cancellation, stalled/closed loops and terminal ordering. |
+| Credit-based admission | November 29 [CPU tests](../tests/unit/test_requests.py) on the working tree based on `07d698b` verify exact reservations before prefill, FIFO blocking under either limit, idle-pool rejection and cancellation rollback in the [admission step](../src/pagedcore/requests.py). |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -41,8 +42,8 @@ for the exact replay notebook and the command to package changed source.
 - **P5.7** passed in the [November 22 T4 review](validation/2026-11-22-paged-workspace-t4-review.md).
   Peak PyTorch reserved growth over the pool baseline was 1,184 MiB inside the
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
-- **P6.2** connects the FIFO head and active-slot limit to the existing KV
-  credit ledger. The worker loop, cleanup, HTTP/SSE, independent model coverage,
+- **P6.3** puts the admission step in the worker iteration between cleanup and
+  the prefill and batched decode calls. Lifecycle cleanup, HTTP/SSE, independent model coverage,
   held-out quality, benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)

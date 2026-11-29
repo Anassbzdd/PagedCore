@@ -441,8 +441,13 @@ state.
 [`requests.py`](../src/pagedcore/requests.py) implements the runtime record
 for already-validated input. Pending insertion checks its bound and changes the
 request to pending under the queue lock. The active registry is worker-owned
-and holds each slot until explicit removal after cleanup. Credit acquisition
-and cleanup still need worker integration.
+and holds each slot until explicit removal after cleanup. Its admission step
+checks the FIFO head against both the slot limit and unreserved KV credits.
+Temporary pressure leaves the head queued with no resources. If cancellation
+arrives before the request changes to admitted, the worker returns any credits
+granted during the attempt and leaves the request for pending cleanup. A head
+that cannot fit in an idle pool is failed with `kv_capacity_exceeded`. The full
+worker iteration and lifecycle cleanup remain planned.
 
 The request lock orders cancellation, publication and terminal resolution.
 The first cancellation signal prevents further publication and wins over a
