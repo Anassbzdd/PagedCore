@@ -8,8 +8,8 @@ KV pool, its reservation-aware allocator, single-query paged attention and
 batched one-token paged decode exist. The frozen paging suite passes on T4 under
 the v3 policy. The finite end-to-end generation behavior check is complete.
 The batched workspace and CUDA page-reuse checks passed on T4. Request records
-and bounded queues pass their CPU tests. The worker loop and HTTP service
-remain planned.
+and bounded queues pass their CPU tests. An ordered worker iteration exists;
+its continuous thread loop and the HTTP service remain planned.
 [STATUS.md](STATUS.md) distinguishes delivered code from evidence and planned work.
 
 ## Core design decision
@@ -446,8 +446,14 @@ checks the FIFO head against both the slot limit and unreserved KV credits.
 Temporary pressure leaves the head queued with no resources. If cancellation
 arrives before the request changes to admitted, the worker returns any credits
 granted during the attempt and leaves the request for pending cleanup. A head
-that cannot fit in an idle pool is failed with `kv_capacity_exceeded`. The full
-worker iteration and lifecycle cleanup remain planned.
+that cannot fit in an idle pool is failed with `kv_capacity_exceeded`.
+[`worker.py`](../src/pagedcore/worker.py) composes that admission step into one
+worker-owned iteration: pending and terminal active cleanup precedes one FIFO
+admission and prefill, followed by one batched decode step. It selects EOS
+before publication, and a one-token request finishes after prefill without
+decoding. The production model adapter calls the owned paged forwards; CPU
+fake-model tests cover iteration order. Cooperative looping, full lifecycle
+failure handling and T4 execution of this composition remain unvalidated.
 
 The request lock orders cancellation, publication and terminal resolution.
 The first cancellation signal prevents further publication and wins over a

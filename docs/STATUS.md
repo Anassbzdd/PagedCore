@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated November 29, 2026. **The current gate is P6.3, the worker iteration.**
+Updated November 30, 2026. **The current gate is P6.4, lifecycle cleanup.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -14,6 +14,7 @@ reported score differences.
 | Page traversal and numerical comparison | All 45 logit and KV comparisons and all 45 greedy choices passed on common reference-token histories. The suite checked shuffled pages, poisoned unrelated pages, rollback/retry, stable storage and exact cached history. |
 | Request records and bounded queues | November 23 [CPU tests](../tests/unit/test_requests.py) pass for the [runtime records](../src/pagedcore/requests.py), covering queue limits, cancellation, stalled/closed loops and terminal ordering. |
 | Credit-based admission | November 29 [CPU tests](../tests/unit/test_requests.py) on the working tree based on `07d698b` verify exact reservations before prefill, FIFO blocking under either limit, idle-pool rejection and cancellation rollback in the [admission step](../src/pagedcore/requests.py). |
+| Ordered worker iteration | November 30 CPU-only [worker tests](../tests/unit/test_worker.py) on the working tree based on `7bad9fc` cover cleanup before admission, one prefill per iteration, batched decode, cancellation, EOS and output length. The non-GPU suite passed 863 tests; Ruff and strict mypy passed. This does not establish T4 behavior or full lifecycle fault safety. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -42,9 +43,10 @@ for the exact replay notebook and the command to package changed source.
 - **P5.7** passed in the [November 22 T4 review](validation/2026-11-22-paged-workspace-t4-review.md).
   Peak PyTorch reserved growth over the pool baseline was 1,184 MiB inside the
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
-- **P6.3** puts the admission step in the worker iteration between cleanup and
-  the prefill and batched decode calls. Lifecycle cleanup, HTTP/SSE, independent model coverage,
-  held-out quality, benchmarks and release remain open.
+- **P6.4** completes release-once cleanup and recoverable terminal paths around
+  the ordered worker iteration. Full fault injection, cooperative looping,
+  HTTP/SSE, independent model coverage, held-out quality, benchmarks and release
+  remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 

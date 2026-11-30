@@ -79,6 +79,11 @@ class GenerationRequest:
         with self._lock:
             return self._cancellation
 
+    @property
+    def output_tokens(self) -> int:
+        with self._lock:
+            return self._output_tokens
+
     def signal_cancel(self, reason: CancellationReason) -> None:
         with self._lock:
             if self._terminal is None and self._cancellation is None:
@@ -98,9 +103,12 @@ class GenerationRequest:
             self._transition(RequestState.ADMITTED)
             return True
 
-    def start_prefill(self) -> None:
+    def start_prefill(self) -> bool:
         with self._lock:
+            if self._cancellation is not None:
+                return False
             self._transition(RequestState.PREFILLING)
+            return True
 
     def start_decode(self) -> None:
         with self._lock:
