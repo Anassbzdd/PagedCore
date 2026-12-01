@@ -301,6 +301,24 @@ async def test_stalled_loop_does_not_grow_mailbox_or_block_terminal_notification
 
 
 @pytest.mark.asyncio
+async def test_notification_rearms_after_loop_observes_mailbox() -> None:
+    request = start_prefill(PagedCoreConfig(token_queue_size=2))
+    loop = asyncio.get_running_loop()
+    callbacks = []
+    with patch.object(loop, "call_soon_threadsafe", side_effect=callbacks.append):
+        assert request.publish_token(3)
+        assert request.publish_token(4)
+        assert len(callbacks) == 1
+        callbacks.pop()()
+        assert (await request.next_token()).token_id == 3
+        assert (await request.next_token()).token_id == 4
+        assert request.publish_token(5)
+        assert len(callbacks) == 1
+        callbacks.pop()()
+        assert (await request.next_token()).token_id == 5
+
+
+@pytest.mark.asyncio
 async def test_successful_terminal_preserves_buffered_tokens_in_order() -> None:
     request = start_prefill(PagedCoreConfig(token_queue_size=2))
 

@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 from queue import Empty, Full, Queue
-from threading import Lock, current_thread
+from threading import Lock, Thread, current_thread
 from time import monotonic_ns
 from typing import TYPE_CHECKING
 
@@ -220,6 +220,17 @@ class PendingRequests:
         self._limit = config.max_pending_requests
         self._requests: dict[RequestId, GenerationRequest] = {}
         self._lock = Lock()
+        self._worker: Thread | None = None
+
+    def bind_worker(self) -> None:
+        with self._lock:
+            if self._worker is not None:
+                raise RuntimeError("Pending queue already has a model worker")
+            self._worker = current_thread()
+
+    def _check_worker(self) -> None:
+        if self._worker is not None and current_thread() is not self._worker:
+            raise RuntimeError("Pending queue consumption belongs to the model worker")
 
     def try_enqueue(self, request: GenerationRequest) -> bool:
         """Return false if full or if cancellation arrived before insertion."""
@@ -232,15 +243,18 @@ class PendingRequests:
             return True
 
     def peek(self) -> GenerationRequest | None:
+        self._check_worker()
         with self._lock:
             return next(iter(self._requests.values()), None)
 
     def pop(self) -> GenerationRequest | None:
+        self._check_worker()
         with self._lock:
             first_id = next(iter(self._requests), None)
             return None if first_id is None else self._requests.pop(first_id)
 
     def remove_cancelled(self) -> tuple[GenerationRequest, ...]:
+        self._check_worker()
         with self._lock:
             cancelled = [
                 request_id

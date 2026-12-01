@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from threading import current_thread
 from typing import Protocol
 
 import torch
@@ -60,6 +61,8 @@ class WorkerIteration:
         allocator: KVAllocator,
         model: TokenModel,
     ) -> None:
+        pending.bind_worker()
+        self._worker = current_thread()
         self._pending = pending
         self._active = active
         self._allocator = allocator
@@ -67,6 +70,8 @@ class WorkerIteration:
         self._last_tokens: dict[RequestId, int] = {}
 
     def run_once(self) -> None:
+        if current_thread() is not self._worker:
+            raise RuntimeError("Worker iteration belongs to the model worker")
         for request in self._pending.remove_cancelled():
             reason = request.cancellation_reason
             if reason is not None:

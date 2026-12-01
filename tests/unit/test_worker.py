@@ -1,3 +1,4 @@
+import asyncio
 from time import monotonic_ns
 from unittest.mock import patch
 
@@ -61,6 +62,26 @@ def make_worker(
     active = ActiveRequests(config)
     allocator = KVAllocator(torch.empty((22, 2, 4, 16, 4, 64), dtype=torch.float16))
     return WorkerIteration(pending, active, allocator, model), pending, active, allocator
+
+
+@pytest.mark.asyncio
+async def test_foreign_thread_cannot_consume_or_run_worker_iteration() -> None:
+    config = PagedCoreConfig()
+    worker, pending, active, allocator = make_worker(config, FakeModel())
+    request = make_request(config, "cancelled")
+    assert pending.try_enqueue(request)
+    request.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+
+    with pytest.raises(RuntimeError, match="model worker"):
+        await asyncio.to_thread(worker.run_once)
+    with pytest.raises(RuntimeError, match="model worker"):
+        await asyncio.to_thread(pending.remove_cancelled)
+
+    assert pending.peek() is request
+    assert active.snapshot() == ()
+    assert allocator.capacity().owned_blocks == 0
+    worker.run_once()
+    assert pending.peek() is None
 
 
 @pytest.mark.asyncio
