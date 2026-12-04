@@ -1,5 +1,6 @@
 import asyncio
-from threading import Event
+from concurrent.futures import Future
+from threading import Event, Thread
 from time import monotonic_ns
 from unittest.mock import patch
 
@@ -24,9 +25,13 @@ from pagedcore.worker import WorkerIteration
 pytestmark = pytest.mark.unit
 
 
-def make_request(config: PagedCoreConfig, name: str, *, limit: int = 4) -> GenerationRequest:
+def make_request(
+    config: PagedCoreConfig, name: str, *, limit: int = 4, prompt_tokens: int = 2
+) -> GenerationRequest:
     return GenerationRequest(
-        RequestInput(RequestId(name), MonotonicTimestamp(monotonic_ns()), (1, 3), limit, False),
+        RequestInput(
+            RequestId(name), MonotonicTimestamp(monotonic_ns()), (1,) * prompt_tokens, limit, False
+        ),
         config,
     )
 
@@ -57,12 +62,16 @@ class FakeModel:
 
 
 def make_worker(
-    config: PagedCoreConfig, model: FakeModel, *, pending: PendingRequests | None = None
+    config: PagedCoreConfig,
+    model: FakeModel,
+    *,
+    pending: PendingRequests | None = None,
+    pool_blocks: int = 4,
 ) -> tuple[WorkerIteration, PendingRequests, ActiveRequests, KVAllocator]:
     if pending is None:
         pending = PendingRequests(config)
     active = ActiveRequests(config)
-    allocator = KVAllocator(torch.empty((22, 2, 4, 16, 4, 64), dtype=torch.float16))
+    allocator = KVAllocator(torch.empty((22, 2, pool_blocks, 16, 4, 64), dtype=torch.float16))
     return WorkerIteration(pending, active, allocator, model), pending, active, allocator
 
 
@@ -192,6 +201,144 @@ async def test_one_prefill_then_one_decode_batch_per_iteration() -> None:
 
 
 @pytest.mark.asyncio
+async def test_worker_preserves_fifo_until_cleanup_returns_credits() -> None:
+    config = PagedCoreConfig()
+    model = FakeModel()
+    worker, pending, active, allocator = make_worker(config, model)
+    resident = make_request(config, "resident", prompt_tokens=15, limit=3)
+    head = make_request(config, "head", prompt_tokens=33, limit=2)
+    follower = make_request(config, "follower", limit=2)
+    assert all(pending.try_enqueue(request) for request in (resident, head, follower))
+
+    worker.run_once()
+    # Three physical blocks are free, but only two unreserved credits remain.
+    assert allocator.capacity() == CapacityCounts(4, 3, 1, 2, 1, 16)
+    assert active.has_slot()
+
+    worker.run_once()
+    assert model.calls == [
+        ("prefill", ("resident",)),
+        ("decode", ("resident",)),
+        ("decode", ("resident",)),
+    ]
+    assert resident.state is RequestState.COMPLETED
+    assert active.snapshot() == (resident,)
+    assert pending.peek() is head
+    assert len(pending) == 2
+    assert allocator.capacity() == CapacityCounts(4, 2, 2, 2, 1, 17)
+    for request in (head, follower):
+        assert request.state is RequestState.PENDING
+        with pytest.raises(KeyError):
+            allocator.block_table(request.request_id)
+
+    worker.run_once()
+    assert model.calls[-2:] == [("prefill", ("head",)), ("decode", ("head",))]
+    assert active.snapshot() == (head,)
+    assert pending.peek() is follower
+    assert allocator.capacity() == CapacityCounts(4, 1, 3, 3, 1, 34)
+
+    worker.run_once()
+    assert model.calls[-2:] == [("prefill", ("follower",)), ("decode", ("follower",))]
+    assert active.snapshot() == (follower,)
+    assert not pending
+    worker.run_once()
+    assert active.snapshot() == ()
+    assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_worker_enforces_default_32_slot_limit_with_spare_credits() -> None:
+    config = PagedCoreConfig(token_queue_size=34)
+    model = FakeModel()
+    worker, pending, active, allocator = make_worker(config, model, pool_blocks=100)
+    requests = tuple(make_request(config, str(index), limit=34) for index in range(33))
+    waiting = requests[-1]
+    assert all(pending.try_enqueue(request) for request in requests)
+
+    for count in range(1, 33):
+        worker.run_once()
+        assert active.snapshot() == requests[:count]
+    counts = allocator.capacity()
+    assert counts.active_slots == 32
+    assert counts.total_blocks - counts.reserved_blocks >= waiting.inputs.required_kv_blocks
+    assert pending.peek() is waiting
+
+    call_count = len(model.calls)
+    worker.run_once()
+    assert model.calls[call_count:] == [
+        ("decode", tuple(str(request.request_id) for request in requests[:32])),
+    ]
+    assert requests[0].state is RequestState.COMPLETED
+    assert waiting.state is RequestState.PENDING
+    assert active.snapshot() == requests[:32]
+    assert pending.peek() is waiting
+
+    worker.run_once()
+    assert model.calls[-2:] == [
+        ("prefill", (str(waiting.request_id),)),
+        ("decode", tuple(str(request.request_id) for request in requests[1:])),
+    ]
+    assert active.snapshot() == requests[1:]
+    assert allocator.capacity().active_slots == 32
+    assert not pending
+    with pytest.raises(KeyError):
+        allocator.block_table(requests[0].request_id)
+
+    for request in requests[1:]:
+        request.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+    worker.run_once()
+    assert active.snapshot() == ()
+    assert allocator.capacity() == CapacityCounts(100, 100, 0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_arrivals_during_decode_join_next_batch_without_skipping_active_requests() -> None:
+    config = PagedCoreConfig()
+    model = FakeModel()
+    worker, pending, active, allocator = make_worker(config, model)
+    first, second, third = (make_request(config, name) for name in ("a", "b", "c"))
+    arrivals = iter((second, third))
+    decode = model.decode
+    assert pending.try_enqueue(first)
+
+    def enqueue_during_decode(
+        requests: tuple[GenerationRequest, ...], tokens: tuple[int, ...], pool: KVAllocator
+    ) -> tuple[int, ...]:
+        assert pending.try_enqueue(next(arrivals))
+        return decode(requests, tokens, pool)
+
+    with patch.object(model, "decode", side_effect=enqueue_during_decode):
+        worker.run_once()
+        assert second.state is RequestState.PENDING
+        assert active.snapshot() == (first,)
+        worker.run_once()
+        assert third.state is RequestState.PENDING
+        assert active.snapshot() == (first, second)
+        assert (first.output_tokens, second.output_tokens) == (3, 2)
+    worker.run_once()
+    assert (first.output_tokens, second.output_tokens, third.output_tokens) == (4, 3, 2)
+    assert first.state is RequestState.COMPLETED
+    worker.run_once()
+    worker.run_once()
+    worker.run_once()
+
+    assert model.calls == [
+        ("prefill", ("a",)),
+        ("decode", ("a",)),
+        ("prefill", ("b",)),
+        ("decode", ("a", "b")),
+        ("prefill", ("c",)),
+        ("decode", ("a", "b", "c")),
+        ("decode", ("b", "c")),
+        ("decode", ("c",)),
+    ]
+    assert all(request.output_tokens == 4 for request in (first, second, third))
+    assert not pending
+    assert active.snapshot() == ()
+    assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
 async def test_cleanup_releases_finished_request_before_next_admission() -> None:
     config = PagedCoreConfig(max_active_sequences=1)
     model = FakeModel()
@@ -318,6 +465,121 @@ async def test_cancellation_after_admission_prevents_prefill() -> None:
         worker.run_once()
     assert model.calls == []
     assert request.state is RequestState.CANCELLED
+    outcome = await asyncio.wait_for(request.wait_terminal(), timeout=5)
+    assert isinstance(outcome, GenerationCancelled)
+    assert outcome.reason is ErrorCode.CLIENT_DISCONNECTED
+    assert outcome.output_tokens == 0
     assert allocator.capacity() == CapacityCounts(4, 4, 0, 1, 1, 0)
     worker.run_once()
+    assert active.snapshot() == ()
     assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_at", [RequestState.PREFILLING, RequestState.DECODING])
+async def test_cancellation_during_model_call_suppresses_token_and_releases_at_next_boundary(
+    cancel_at: RequestState,
+) -> None:
+    config = PagedCoreConfig()
+    model = FakeModel()
+    worker, pending, active, allocator = make_worker(config, model)
+    resident = make_request(config, "resident")
+    cancelled = make_request(config, "cancelled")
+    assert pending.try_enqueue(resident)
+    worker.run_once()
+    assert pending.try_enqueue(cancelled)
+
+    prefill = model.prefill
+    decode = model.decode
+
+    def cancel_in_prefill(request: GenerationRequest, pool: KVAllocator) -> int:
+        token = prefill(request, pool)
+        assert request is cancelled
+        assert request.state is RequestState.PREFILLING
+        request.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+        return token
+
+    def cancel_in_decode(
+        requests: tuple[GenerationRequest, ...], tokens: tuple[int, ...], pool: KVAllocator
+    ) -> tuple[int, ...]:
+        choices = decode(requests, tokens, pool)
+        assert cancelled in requests
+        assert cancelled.state is RequestState.DECODING
+        cancelled.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+        return choices
+
+    if cancel_at is RequestState.PREFILLING:
+        with patch.object(model, "prefill", side_effect=cancel_in_prefill):
+            worker.run_once()
+        assert model.calls[-1] == ("decode", ("resident",))
+        prior_tokens = 0
+    else:
+        with patch.object(model, "decode", side_effect=cancel_in_decode):
+            worker.run_once()
+        assert model.calls[-1] == ("decode", ("resident", "cancelled"))
+        prior_tokens = 1
+
+    outcome = await asyncio.wait_for(cancelled.wait_terminal(), timeout=5)
+    assert isinstance(outcome, GenerationCancelled)
+    assert outcome.reason is ErrorCode.CLIENT_DISCONNECTED
+    assert outcome.output_tokens == prior_tokens
+    assert await asyncio.wait_for(cancelled.next_token(), timeout=5) is None
+    assert resident.output_tokens == 3
+    assert active.snapshot() == (resident, cancelled)
+    assert allocator.capacity() == CapacityCounts(4, 2, 2, 2, 2, 6 + prior_tokens)
+    assert allocator.block_table(cancelled.request_id)
+
+    worker.run_once()
+    assert resident.output_tokens == 4
+    assert active.snapshot() == (resident,)
+    assert allocator.capacity() == CapacityCounts(4, 3, 1, 1, 1, 5)
+    with pytest.raises(KeyError):
+        allocator.block_table(cancelled.request_id)
+    worker.run_once()
+    assert not pending
+    assert active.snapshot() == ()
+    assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_slow_consumer_releases_capacity_without_stalling_another_request() -> None:
+    config = PagedCoreConfig(token_queue_size=2)
+    model = FakeModel()
+    slow = make_request(config, "slow")
+    healthy = make_request(config, "healthy", limit=2)
+    finished: Future[None] = Future()
+
+    def run_worker() -> None:
+        try:
+            worker, pending, active, allocator = make_worker(config, model)
+            assert pending.try_enqueue(slow)
+            worker.run_once()
+            assert slow.output_tokens == 2
+            assert pending.try_enqueue(healthy)
+            worker.run_once()
+            assert slow.state is RequestState.CANCELLED
+            assert healthy.state is RequestState.COMPLETED
+            assert active.snapshot() == (slow, healthy)
+            assert allocator.capacity() == CapacityCounts(4, 2, 2, 2, 2, 7)
+
+            worker.run_once()
+            assert not pending
+            assert active.snapshot() == ()
+            assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+        except Exception as error:
+            finished.set_exception(error)
+        else:
+            finished.set_result(None)
+
+    Thread(target=run_worker, daemon=True).start()
+    await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(finished)), timeout=5)
+
+    assert model.calls[-1] == ("decode", ("slow", "healthy"))
+    outcome = await asyncio.wait_for(slow.wait_terminal(), timeout=5)
+    assert isinstance(outcome, GenerationCancelled)
+    assert outcome.reason is ErrorCode.SLOW_CONSUMER
+    assert outcome.output_tokens == 2
+    assert await asyncio.wait_for(slow.next_token(), timeout=5) is None
+    completed = await asyncio.wait_for(healthy.wait_terminal(), timeout=5)
+    assert isinstance(completed, GenerationCompleted)
+    assert completed.output_tokens == 2

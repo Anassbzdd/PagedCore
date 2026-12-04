@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 4, 2026. **The current gate is P6.7, scheduler behavior with a fake model.**
+Updated December 4, 2026. **The current gate is P6.8, worker failure injection.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -17,6 +17,7 @@ reported score differences.
 | Ordered worker iteration | November 30 CPU-only [worker tests](../tests/unit/test_worker.py) on the working tree based on `7bad9fc` cover cleanup before admission, one prefill per iteration, batched decode, cancellation, EOS and output length. The non-GPU suite passed 863 tests; Ruff and strict mypy passed. This does not establish T4 behavior or full lifecycle fault safety. |
 | Worker thread boundary | December 1 CPU-only [request and worker tests](../tests/unit/test_requests.py) reject foreign-thread iteration and pending consumption; bounded event-loop notifications rearm after delivery. The non-GPU suite passed 865 tests with one skipped. |
 | Idle worker waiting | December 4 CPU-only [worker tests](../tests/unit/test_worker.py) on the working tree based on `637803e` cover a racing enqueue, cancellation signals and cleanup before returning to idle. The routine CPU suite passed 868 tests; Ruff and strict mypy passed. T4 execution remains open. |
+| Fake-model scheduling | December 4 CPU-only [worker tests](../tests/unit/test_worker.py) on the working tree based on `d3ffb99` verify FIFO under credit pressure, recovery after cleanup, the 32-slot default, one prefill per iteration, arrivals during decode, per-iteration progress and cancellation through resource release. The focused suite passed 39 tests and the routine non-GPU suite passed 874. Ruff and strict mypy passed. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -45,10 +46,9 @@ for the exact replay notebook and the command to package changed source.
 - **P5.7** passed in the [November 22 T4 review](validation/2026-11-22-paged-workspace-t4-review.md).
   Peak PyTorch reserved growth over the pool baseline was 1,184 MiB inside the
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
-- **P6.7** expands the fake-model scheduler tests.
-  Full fault injection, cooperative stopping,
-  HTTP/SSE, independent model coverage, held-out quality, benchmarks and release
-  remain open.
+- **P6.8** injects failures in prefill, decode, publication and cleanup.
+  Cooperative stopping, HTTP/SSE, independent model coverage, held-out quality,
+  benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 
