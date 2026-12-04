@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 from queue import Empty, Full, Queue
-from threading import Lock, Thread, current_thread
+from threading import Event, Lock, Thread, current_thread
 from time import monotonic_ns
 from typing import TYPE_CHECKING
 
@@ -58,6 +58,7 @@ class GenerationRequest:
         self._notification_pending = False
         self._state = RequestState.VALIDATED
         self._cancellation: CancellationReason | None = None
+        self._work_ready: Event | None = None
         self._terminal: GenerationTerminal | None = None
         self._output_tokens = 0
 
@@ -88,12 +89,15 @@ class GenerationRequest:
         with self._lock:
             if self._terminal is None and self._cancellation is None:
                 self._cancellation = reason
+                if self._work_ready is not None:
+                    self._work_ready.set()
 
-    def _mark_pending(self) -> bool:
+    def _mark_pending(self, work_ready: Event) -> bool:
         with self._lock:
             if self._cancellation is not None:
                 return False
             self._transition(RequestState.PENDING)
+            self._work_ready = work_ready
             return True
 
     def _mark_admitted(self) -> bool:
@@ -163,6 +167,7 @@ class GenerationRequest:
                     )
             self._transition(terminal.state)
             self._terminal = terminal
+            self._work_ready = None
             if not isinstance(terminal, GenerationCompleted):
                 self._discard_tokens()
             self._notify_loop()
@@ -220,6 +225,7 @@ class PendingRequests:
         self._limit = config.max_pending_requests
         self._requests: dict[RequestId, GenerationRequest] = {}
         self._lock = Lock()
+        self._work_ready = Event()
         self._worker: Thread | None = None
 
     def bind_worker(self) -> None:
@@ -237,10 +243,19 @@ class PendingRequests:
         with self._lock:
             if request.request_id in self._requests:
                 raise ValueError("Request is already pending")
-            if len(self._requests) == self._limit or not request._mark_pending():
+            if len(self._requests) == self._limit or not request._mark_pending(self._work_ready):
                 return False
             self._requests[request.request_id] = request
+            self._work_ready.set()
             return True
+
+    def wait_for_work(self) -> None:
+        self._check_worker()
+        # Clear before checking the queue so an enqueue between the check and
+        # the wait leaves the event set.
+        self._work_ready.clear()
+        if not self:
+            self._work_ready.wait()
 
     def peek(self) -> GenerationRequest | None:
         self._check_worker()

@@ -1,4 +1,5 @@
 import asyncio
+from threading import Event
 from time import monotonic_ns
 from unittest.mock import patch
 
@@ -56,9 +57,10 @@ class FakeModel:
 
 
 def make_worker(
-    config: PagedCoreConfig, model: FakeModel
+    config: PagedCoreConfig, model: FakeModel, *, pending: PendingRequests | None = None
 ) -> tuple[WorkerIteration, PendingRequests, ActiveRequests, KVAllocator]:
-    pending = PendingRequests(config)
+    if pending is None:
+        pending = PendingRequests(config)
     active = ActiveRequests(config)
     allocator = KVAllocator(torch.empty((22, 2, 4, 16, 4, 64), dtype=torch.float16))
     return WorkerIteration(pending, active, allocator, model), pending, active, allocator
@@ -75,6 +77,8 @@ async def test_foreign_thread_cannot_consume_or_run_worker_iteration() -> None:
     with pytest.raises(RuntimeError, match="model worker"):
         await asyncio.to_thread(worker.run_once)
     with pytest.raises(RuntimeError, match="model worker"):
+        await asyncio.to_thread(worker.run_forever)
+    with pytest.raises(RuntimeError, match="model worker"):
         await asyncio.to_thread(pending.remove_cancelled)
 
     assert pending.peek() is request
@@ -82,6 +86,88 @@ async def test_foreign_thread_cannot_consume_or_run_worker_iteration() -> None:
     assert allocator.capacity().owned_blocks == 0
     worker.run_once()
     assert pending.peek() is None
+
+
+@pytest.mark.asyncio
+async def test_enqueue_between_idle_check_and_wait_is_not_lost() -> None:
+    class IdleAgain(Exception):
+        pass
+
+    config = PagedCoreConfig()
+    pending = PendingRequests(config)
+    request = make_request(config, "new")
+    model = FakeModel()
+    loop = asyncio.get_running_loop()
+    entering_wait = asyncio.Event()
+    enqueued = Event()
+    wait = pending._work_ready.wait
+
+    def wait_at_idle() -> None:
+        if enqueued.is_set():
+            raise IdleAgain
+        loop.call_soon_threadsafe(entering_wait.set)
+        assert enqueued.wait(timeout=5)
+        assert wait(timeout=5)
+
+    def run_worker() -> None:
+        worker, _, active, allocator = make_worker(config, model, pending=pending)
+        run_once = worker.run_once
+        iterations = 0
+
+        def run_bounded_iteration() -> None:
+            nonlocal iterations
+            iterations += 1
+            assert iterations <= 10, "Worker did not return to idle"
+            run_once()
+
+        with (
+            patch.object(worker, "run_once", side_effect=run_bounded_iteration),
+            patch.object(pending._work_ready, "wait", side_effect=wait_at_idle),
+            pytest.raises(IdleAgain),
+        ):
+            worker.run_forever()
+        assert len(pending) == 0
+        assert active.snapshot() == ()
+        assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+    thread = asyncio.create_task(asyncio.to_thread(run_worker))
+    try:
+        await asyncio.wait_for(entering_wait.wait(), timeout=5)
+        assert pending.try_enqueue(request)
+    finally:
+        enqueued.set()
+        await asyncio.wait_for(thread, timeout=10)
+
+    assert model.calls == [("prefill", ("new",))] + [("decode", ("new",))] * 3
+    outcome = await asyncio.wait_for(request.wait_terminal(), timeout=5)
+    assert isinstance(outcome, GenerationCompleted)
+    assert outcome.output_tokens == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admit_first", [False, True])
+async def test_cancellation_signals_worker_for_pending_and_active_requests(
+    admit_first: bool,
+) -> None:
+    config = PagedCoreConfig()
+    worker, pending, active, allocator = make_worker(config, FakeModel())
+    request = make_request(config, "cancelled")
+    assert pending.try_enqueue(request)
+    if admit_first:
+        worker.run_once()
+        assert active.snapshot() == (request,)
+
+    pending._work_ready.clear()
+    await asyncio.to_thread(request.signal_cancel, ErrorCode.CLIENT_DISCONNECTED)
+    assert pending._work_ready.is_set()
+
+    worker.run_once()
+    assert len(pending) == 0
+    assert active.snapshot() == ()
+    assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+    outcome = await asyncio.wait_for(request.wait_terminal(), timeout=5)
+    assert isinstance(outcome, GenerationCancelled)
+    assert outcome.reason is ErrorCode.CLIENT_DISCONNECTED
 
 
 @pytest.mark.asyncio

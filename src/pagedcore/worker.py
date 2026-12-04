@@ -1,4 +1,4 @@
-"""One ordered model-worker iteration over admitted paged requests."""
+"""Model worker and ordered scheduling over admitted paged requests."""
 
 from __future__ import annotations
 
@@ -68,6 +68,12 @@ class WorkerIteration:
         self._allocator = allocator
         self._model = model
         self._last_tokens: dict[RequestId, int] = {}
+
+    def run_forever(self) -> None:
+        while True:
+            self.run_once()
+            if not self._active.snapshot():
+                self._pending.wait_for_work()
 
     def run_once(self) -> None:
         if current_thread() is not self._worker:

@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 1, 2026. **The current gate is P6.6, idle worker waiting.**
+Updated December 4, 2026. **The current gate is P6.7, scheduler behavior with a fake model.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -15,7 +15,8 @@ reported score differences.
 | Request records and bounded queues | November 23 [CPU tests](../tests/unit/test_requests.py) pass for the [runtime records](../src/pagedcore/requests.py), covering queue limits, cancellation, stalled/closed loops and terminal ordering. |
 | Credit-based admission | November 29 [CPU tests](../tests/unit/test_requests.py) on the working tree based on `07d698b` verify exact reservations before prefill, FIFO blocking under either limit, idle-pool rejection and cancellation rollback in the [admission step](../src/pagedcore/requests.py). |
 | Ordered worker iteration | November 30 CPU-only [worker tests](../tests/unit/test_worker.py) on the working tree based on `7bad9fc` cover cleanup before admission, one prefill per iteration, batched decode, cancellation, EOS and output length. The non-GPU suite passed 863 tests; Ruff and strict mypy passed. This does not establish T4 behavior or full lifecycle fault safety. |
-| Worker thread boundary | December 1 CPU-only [request and worker tests](../tests/unit/test_requests.py) reject foreign-thread iteration and pending consumption; bounded event-loop notifications rearm after delivery. The non-GPU suite passed 865 tests with one skipped; T4 execution and the continuous worker loop remain open. |
+| Worker thread boundary | December 1 CPU-only [request and worker tests](../tests/unit/test_requests.py) reject foreign-thread iteration and pending consumption; bounded event-loop notifications rearm after delivery. The non-GPU suite passed 865 tests with one skipped. |
+| Idle worker waiting | December 4 CPU-only [worker tests](../tests/unit/test_worker.py) on the working tree based on `637803e` cover a racing enqueue, cancellation signals and cleanup before returning to idle. The routine CPU suite passed 868 tests; Ruff and strict mypy passed. T4 execution remains open. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -44,7 +45,7 @@ for the exact replay notebook and the command to package changed source.
 - **P5.7** passed in the [November 22 T4 review](validation/2026-11-22-paged-workspace-t4-review.md).
   Peak PyTorch reserved growth over the pool baseline was 1,184 MiB inside the
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
-- **P6.6** adds efficient waiting and wakeups for a continuous worker loop.
+- **P6.7** expands the fake-model scheduler tests.
   Full fault injection, cooperative stopping,
   HTTP/SSE, independent model coverage, held-out quality, benchmarks and release
   remain open.

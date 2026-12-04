@@ -451,9 +451,15 @@ that cannot fit in an idle pool is failed with `kv_capacity_exceeded`.
 worker-owned iteration: pending and terminal active cleanup precedes one FIFO
 admission and prefill, followed by one batched decode step. It selects EOS
 before publication, and a one-token request finishes after prefill without
-decoding. The production model adapter calls the owned paged forwards; CPU
-fake-model tests cover iteration order. Cooperative looping, full lifecycle
-failure handling and T4 execution of this composition remain unvalidated.
+decoding. The production model adapter calls the owned paged forwards. The
+worker loop repeats while pending or active entries need processing, including
+terminal active entries awaiting cleanup. It blocks without a timeout when the
+pending queue and active registry are empty. Successful enqueue and the first
+external cancellation of a queued or admitted request set a shared thread
+event. The worker clears the event before checking the pending queue so an
+enqueue immediately before the wait can still wake it. CPU fake-model tests
+cover the iteration order and idle handoff. Cooperative stop, full lifecycle
+failure handling and T4 execution of this composition remain open.
 
 The request lock orders cancellation, publication and terminal resolution.
 The first cancellation signal prevents further publication and wins over a
