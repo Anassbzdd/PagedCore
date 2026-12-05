@@ -1,0 +1,93 @@
+{
+  "gate": "P6.9",
+  "scope": "CPU fake-model worker timing, bounded metrics, and ownership snapshots",
+  "captured_at_utc": "2026-12-05T21:01:58.182159+00:00",
+  "source": {
+    "base_git_revision": "df0fc3824e6c52d3b34c9c94bc38ac948069c8bd",
+    "dirty": true,
+    "changed_source_sha256": {
+      "src/pagedcore/kv_cache.py": "a094f253b0e0d1dde2dbc1481f587803ee1488aec793e0c29c89687d735757fe",
+      "src/pagedcore/measurements.py": "f004bdf7f74c24abfe4a84657b8cee6a097c44c4995330f20d3c00a769e15710",
+      "src/pagedcore/requests.py": "1f807809fa262e6571608bfa1d37273b9568c286f01c49641d70adde9c922331",
+      "src/pagedcore/worker.py": "c7aaeffb44aad4e9ba5e41c1247b89fd38ddaf2756e2a4e686dac21e1be291b8",
+      "tests/unit/test_worker.py": "ae3870f97de97a541c0ebb200149b3d45d34a6d880523575f39fa3c75c033797"
+    },
+    "uv_lock_sha256": "46700b60b0a8d492fc673aec8a0e12c27ae43124dd8e194f8c754dbd6ca7ea48"
+  },
+  "environment": {
+    "setup": "Existing local CPU virtual environment. Tests used its Python directly with the default asyncio wakeup.",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "python": "3.11.15",
+    "cpu": "Intel64 Family 6 Model 186 Stepping 3, GenuineIntel",
+    "versions": {
+      "anyio": "4.15.1",
+      "hypothesis": "6.168.3",
+      "mypy": "2.3.1",
+      "pagedcore": "0.1.0",
+      "pluggy": "1.6.0",
+      "pytest": "9.1.1",
+      "pytest-asyncio": "1.4.0",
+      "ruff": "0.16.9",
+      "torch": "2.7.1+cpu",
+      "transformers": "4.52.4"
+    },
+    "test_seed": 0
+  },
+  "instrumentation_fixture": {
+    "device": "cpu",
+    "model": "fake model with deterministic monotonic clock",
+    "pool_blocks": 4,
+    "block_tokens": 16,
+    "max_active_sequences": 32,
+    "pending_capacity_cases": [
+      64,
+      1
+    ],
+    "mailbox_capacity_cases": [
+      32,
+      1
+    ]
+  },
+  "checks": [
+    {
+      "command": ".venv/Scripts/python.exe -m ruff check .",
+      "exit_code": 0
+    },
+    {
+      "command": ".venv/Scripts/python.exe -m ruff format --check src/pagedcore/measurements.py src/pagedcore/requests.py src/pagedcore/kv_cache.py src/pagedcore/worker.py tests/unit/test_worker.py",
+      "exit_code": 0
+    },
+    {
+      "command": ".venv/Scripts/python.exe -m mypy --strict src/pagedcore",
+      "exit_code": 0
+    },
+    {
+      "command": ".venv/Scripts/python.exe -m pytest -q tests/unit/test_measurements.py tests/unit/test_requests.py tests/unit/test_worker.py tests/unit/test_kv_cache.py",
+      "exit_code": 0,
+      "collected": 171,
+      "selected": 171,
+      "executed": 171,
+      "passed": 171,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 4.89
+    },
+    {
+      "command": ".venv/Scripts/python.exe -m pytest -m \"not gpu and not benchmark\" -ra",
+      "exit_code": 0,
+      "collected": 958,
+      "selected": 891,
+      "executed": 891,
+      "passed": 891,
+      "failed": 0,
+      "skipped": 0,
+      "deselected": 67,
+      "seconds": 209.96,
+      "selection": "Non-GPU and non-benchmark markers and normal optional test deselection"
+    }
+  ],
+  "iteration_failure": "Initial strict mypy flagged an Any return from the inferred histogram bucket type. The implementation gives the bounds a concrete integer type and the rerun passed.",
+  "limitations": [
+    "No T4 execution, service instrumentation, or performance measurement."
+  ]
+}

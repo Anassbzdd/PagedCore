@@ -2,11 +2,12 @@ import asyncio
 from concurrent.futures import Future
 from threading import Event, Thread
 from time import monotonic_ns
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
 
+import pagedcore.requests as requests_module
 from pagedcore.config import PagedCoreConfig
 from pagedcore.engine_types import (
     CapacityCounts,
@@ -18,6 +19,7 @@ from pagedcore.engine_types import (
     MonotonicTimestamp,
     RequestId,
     RequestState,
+    RequestTiming,
 )
 from pagedcore.kv_cache import KVAllocator, KVStateError
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
@@ -74,6 +76,140 @@ def make_worker(
     active = ActiveRequests(config)
     allocator = KVAllocator(torch.empty((22, 2, pool_blocks, 16, 4, 64), dtype=torch.float16))
     return WorkerIteration(pending, active, allocator, model), pending, active, allocator
+
+
+@pytest.mark.asyncio
+async def test_live_worker_timing_and_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
+    now_ns = 0
+    monkeypatch.setattr(requests_module, "monotonic_ns", lambda: now_ns)
+    decode_times = iter((50_000_000, 90_000_000, 95_000_000))
+
+    class TimedModel(FakeModel):
+        def prefill(self, request: GenerationRequest, allocator: KVAllocator) -> int:
+            nonlocal now_ns
+            assert request.timing == RequestTiming(
+                MonotonicTimestamp(0), MonotonicTimestamp(10_000_000)
+            )
+            now_ns = 30_000_000
+            return super().prefill(request, allocator)
+
+        def decode(
+            self,
+            requests: tuple[GenerationRequest, ...],
+            tokens: tuple[int, ...],
+            allocator: KVAllocator,
+        ) -> tuple[int, ...]:
+            nonlocal now_ns
+            now_ns = next(decode_times)
+            choices = super().decode(requests, tokens, allocator)
+            return (2,) if now_ns == 95_000_000 else choices
+
+    config = PagedCoreConfig()
+    worker, pending, _, _ = make_worker(config, TimedModel())
+    request = make_request(config, "timed", prompt_tokens=16)
+    assert request.timing is None
+    assert pending.try_enqueue(request)
+    assert worker.metrics_snapshot().pending_requests == 1
+
+    now_ns = 10_000_000
+    worker.run_once()
+    generating = worker.metrics_snapshot()
+    assert generating.capacity == CapacityCounts(4, 2, 2, 2, 1, 17)
+    assert generating.pending_requests == 0
+    assert generating.published_tokens == 2
+    assert generating.generation.count == generating.tpot.count == 0
+    assert request.timing is not None
+    assert request.timing.generation_terminal is None
+
+    worker.run_once()
+    worker.run_once()
+    terminal = await request.wait_terminal()
+    first = await request.next_token()
+    middle = await request.next_token()
+    last = await request.next_token()
+    assert first is not None and middle is not None and last is not None
+    assert request.timing == RequestTiming(
+        MonotonicTimestamp(0),
+        MonotonicTimestamp(10_000_000),
+        first.published_at,
+        last.published_at,
+        terminal.terminal_at,
+    )
+    assert (first.published_at, middle.published_at, last.published_at, terminal.terminal_at) == (
+        30_000_000,
+        50_000_000,
+        90_000_000,
+        95_000_000,
+    )
+    finished = worker.metrics_snapshot()
+    assert finished.accepted_requests == 1
+    assert finished.published_tokens == 3
+    assert finished.outcomes == ((RequestState.COMPLETED, FinishReason.EOS, 1),)
+    assert (finished.ttft.count, finished.ttft.total_ns) == (1, 30_000_000)
+    assert (finished.itl.count, finished.itl.total_ns) == (2, 60_000_000)
+    assert (finished.itl.p50_ns, finished.itl.p95_ns, finished.itl.p99_ns) == (
+        32_000_000,
+        40_000_000,
+        40_000_000,
+    )
+    assert (finished.tpot.count, finished.tpot.total_ns) == (1, 30_000_000)
+    assert (finished.generation.count, finished.generation.total_ns) == (1, 95_000_000)
+    assert finished.capacity == CapacityCounts(4, 2, 2, 2, 1, 19)
+
+    assert request.finish(FinishReason.LENGTH) is terminal
+    worker.run_once()
+    cleaned = worker.metrics_snapshot()
+    assert cleaned.capacity == CapacityCounts(4, 4, 0, 0, 0, 0)
+    assert cleaned.outcomes == finished.outcomes
+    assert cleaned.generation == finished.generation
+    assert generating.capacity.active_slots == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["pending_cancel", "eos", "slow_consumer", "model_failure"])
+async def test_worker_metrics_count_only_successful_publications(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    stamps = iter(range(0, 100_000_000, 1_000_000))
+    monkeypatch.setattr(requests_module, "monotonic_ns", lambda: next(stamps))
+    config = PagedCoreConfig(token_queue_size=1, max_pending_requests=1)
+    model = FakeModel(first_tokens={"private-id": 2} if outcome == "eos" else None)
+    if outcome == "model_failure":
+        monkeypatch.setattr(model, "prefill", Mock(side_effect=RuntimeError("private detail")))
+    worker, pending, _, _ = make_worker(config, model)
+    request = make_request(config, "private-id")
+    assert pending.try_enqueue(request)
+    rejected = make_request(config, "rejected")
+    assert not pending.try_enqueue(rejected)
+    assert rejected.timing is None
+    if outcome == "pending_cancel":
+        request.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+
+    worker.run_once()
+    worker.run_once()
+
+    timing = request.timing
+    assert timing is not None and timing.generation_terminal is not None
+    if outcome == "pending_cancel":
+        assert timing.admission is None
+    else:
+        assert timing.admission == 1_000_000
+    metrics = worker.metrics_snapshot()
+    published = int(outcome == "slow_consumer")
+    assert metrics.accepted_requests == metrics.generation.count == 1
+    assert metrics.published_tokens == metrics.ttft.count == published
+    assert metrics.itl.count == metrics.tpot.count == 0
+    assert metrics.itl.p99_ns is metrics.tpot.p99_ns is None
+    assert timing.first_token == timing.last_token == (2_000_000 if published else None)
+    expected_outcomes = {
+        "pending_cancel": (RequestState.CANCELLED, ErrorCode.CLIENT_DISCONNECTED),
+        "eos": (RequestState.COMPLETED, FinishReason.EOS),
+        "slow_consumer": (RequestState.CANCELLED, ErrorCode.SLOW_CONSUMER),
+        "model_failure": (RequestState.FAILED, ErrorCode.WORKER_FAILURE),
+    }
+    assert metrics.outcomes == ((*expected_outcomes[outcome], 1),)
+    assert metrics.capacity == CapacityCounts(4, 4, 0, 0, 0, 0)
+    assert "private" not in repr(metrics)
 
 
 @pytest.mark.asyncio

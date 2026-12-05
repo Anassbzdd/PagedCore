@@ -551,6 +551,15 @@ An unfinished worker outcome remains `None`; it is not replaced by the transport
 
 For zero-token EOS, TTFT/ITL/TPOT are missing. ITL and TPOT are undefined below two emitted tokens. Export counts, times, statuses, and stable reasons; never retain prompt/generated text or token IDs in metrics or benchmark records. Keep aggregate server metrics and bounded diagnostic retention. The benchmark client owns full public-run timing records; do not retain an unbounded server-side request history.
 
+The worker snapshot combines live pending depth and aggregate counters with KV
+ownership from the last completed iteration. A terminal request can still hold
+KV until the next cleanup. After an unsafe fault the snapshot retains the last
+completed iteration's ownership. The timing collector keeps only the first and
+latest publication times on the request and adds each consecutive gap to a
+fixed histogram. Each latency summary reports its sample count and estimated
+p50, p95, and p99. The estimates use the upper bound of the bucket containing
+the requested rank, capped at the largest observed value.
+
 KV metrics use these exact definitions:
 
 - `block_occupancy = occupied_blocks / total_blocks`.

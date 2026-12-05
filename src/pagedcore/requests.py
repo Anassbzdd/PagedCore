@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from pagedcore.config import PagedCoreConfig
 from pagedcore.engine_types import (
     CancellationReason,
+    CapacityCounts,
     EngineError,
     ErrorCode,
     FinishReason,
@@ -22,9 +23,11 @@ from pagedcore.engine_types import (
     MonotonicTimestamp,
     RequestId,
     RequestState,
+    RequestTiming,
     TokenEvent,
     validate_request_transition,
 )
+from pagedcore.measurements import WorkerMeasurements, WorkerMetricsSnapshot
 
 if TYPE_CHECKING:
     from pagedcore.kv_cache import KVAllocator
@@ -65,6 +68,11 @@ class GenerationRequest:
         self._work_ready: Event | None = None
         self._terminal: GenerationTerminal | None = None
         self._output_tokens = 0
+        self._measurements: WorkerMeasurements | None = None
+        self._arrival: MonotonicTimestamp | None = None
+        self._admission: MonotonicTimestamp | None = None
+        self._first_token: MonotonicTimestamp | None = None
+        self._last_token: MonotonicTimestamp | None = None
 
     @property
     def inputs(self) -> RequestInput:
@@ -89,6 +97,22 @@ class GenerationRequest:
         with self._lock:
             return self._output_tokens
 
+    @property
+    def timing(self) -> RequestTiming | None:
+        with self._lock:
+            return self._timing()
+
+    def _timing(self) -> RequestTiming | None:
+        if self._arrival is None:
+            return None
+        return RequestTiming(
+            self._arrival,
+            self._admission,
+            self._first_token,
+            self._last_token,
+            None if self._terminal is None else self._terminal.terminal_at,
+        )
+
     def signal_cancel(self, reason: CancellationReason) -> None:
         with self._lock:
             if self._terminal is None and self._cancellation is None:
@@ -96,11 +120,14 @@ class GenerationRequest:
                 if self._work_ready is not None:
                     self._work_ready.set()
 
-    def _mark_pending(self, work_ready: Event) -> bool:
+    def _mark_pending(self, work_ready: Event, measurements: WorkerMeasurements) -> bool:
         with self._lock:
             if self._cancellation is not None:
                 return False
             self._transition(RequestState.PENDING)
+            self._arrival = MonotonicTimestamp(monotonic_ns())
+            self._measurements = measurements
+            measurements.accept()
             self._work_ready = work_ready
             return True
 
@@ -109,6 +136,7 @@ class GenerationRequest:
             if self._cancellation is not None:
                 return False
             self._transition(RequestState.ADMITTED)
+            self._admission = MonotonicTimestamp(monotonic_ns())
             return True
 
     def start_prefill(self) -> bool:
@@ -135,9 +163,6 @@ class GenerationRequest:
                 raise ValueError("Token publication requires prefill or decode")
             if self._output_tokens >= self.inputs.max_new_tokens:
                 raise ValueError("Token publication exceeds the output limit")
-            event = TokenEvent(
-                self.request_id, self._output_tokens, token_id, MonotonicTimestamp(monotonic_ns())
-            )
             if self._tokens.full():
                 self._cancellation = ErrorCode.SLOW_CONSUMER
                 return False
@@ -146,8 +171,15 @@ class GenerationRequest:
                 self._discard_tokens()
                 return False
             # The callback takes the same lock and observes the enqueue below.
+            stamp = MonotonicTimestamp(monotonic_ns())
+            event = TokenEvent(self.request_id, self._output_tokens, token_id, stamp)
             self._tokens.put_nowait(event)
             self._output_tokens += 1
+            if self._first_token is None:
+                self._first_token = stamp
+            if self._measurements is not None and self._arrival is not None:
+                self._measurements.publish(self._arrival, self._last_token, stamp)
+            self._last_token = stamp
             return True
 
     def finish(self, result: FinishReason | EngineError | CancellationReason) -> GenerationTerminal:
@@ -172,6 +204,18 @@ class GenerationRequest:
             self._transition(terminal.state)
             self._terminal = terminal
             self._work_ready = None
+            if self._measurements is not None:
+                timing = self._timing()
+                assert timing is not None
+                outcome: FinishReason | ErrorCode
+                if isinstance(terminal, GenerationCompleted):
+                    outcome = terminal.finish_reason
+                elif isinstance(terminal, GenerationCancelled):
+                    outcome = terminal.reason
+                else:
+                    outcome = terminal.error.code
+                self._measurements.finish(timing, self._output_tokens, terminal.state, outcome)
+                self._measurements = None
             if not isinstance(terminal, GenerationCompleted):
                 self._discard_tokens()
             try:
@@ -240,6 +284,7 @@ class PendingRequests:
         self._work_ready = Event()
         self._worker: Thread | None = None
         self._accepting = True
+        self._measurements = WorkerMeasurements()
 
     def bind_worker(self) -> None:
         with self._lock:
@@ -258,11 +303,17 @@ class PendingRequests:
                 return False
             if request.request_id in self._requests:
                 raise ValueError("Request is already pending")
-            if len(self._requests) == self._limit or not request._mark_pending(self._work_ready):
+            if len(self._requests) == self._limit or not request._mark_pending(
+                self._work_ready, self._measurements
+            ):
                 return False
             self._requests[request.request_id] = request
             self._work_ready.set()
             return True
+
+    def metrics_snapshot(self, capacity: CapacityCounts) -> WorkerMetricsSnapshot:
+        with self._lock:
+            return self._measurements.snapshot(len(self._requests), capacity)
 
     @property
     def accepting(self) -> bool:

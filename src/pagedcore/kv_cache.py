@@ -141,6 +141,11 @@ class KVAllocator:
         self._check_worker()
         return self._assert_accounting()
 
+    def ownership_counts(self) -> CapacityCounts:
+        """Read the committed ledger at a worker boundary without rescanning the pool."""
+        self._check_worker()
+        return self._capacity_counts()
+
     def block_table(self, request_id: RequestId) -> BlockTable:
         self._check_worker()
         self._assert_accounting()
@@ -390,10 +395,13 @@ class KVAllocator:
         }
         if owners != self._block_owners:
             raise KVStateError("KV blocks are not owned by the recorded requests")
+        return self._capacity_counts()
+
+    def _capacity_counts(self) -> CapacityCounts:
         return CapacityCounts(
             total_blocks=self._pool.shape[2],
             free_blocks=len(self._free_blocks),
-            owned_blocks=len(assigned),
+            owned_blocks=len(self._block_owners),
             reserved_blocks=sum(
                 sequence.reservation.maximum_block_credits for sequence in self._sequences.values()
             ),

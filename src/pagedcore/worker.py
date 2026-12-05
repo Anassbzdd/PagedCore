@@ -10,6 +10,7 @@ import torch
 from pagedcore.decoder import decode_paged, prefill_paged
 from pagedcore.engine_types import EngineError, ErrorCode, FinishReason, RequestId, RequestState
 from pagedcore.kv_cache import KVAllocator, KVStateError
+from pagedcore.measurements import WorkerMetricsSnapshot
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests
 from pagedcore.weights import TinyLlamaWeights
 
@@ -74,10 +75,15 @@ class WorkerIteration:
         self._allocator = allocator
         self._model = model
         self._last_tokens: dict[RequestId, int] = {}
+        self._capacity = allocator.ownership_counts()
 
     @property
     def is_ready(self) -> bool:
         return self._pending.accepting
+
+    def metrics_snapshot(self) -> WorkerMetricsSnapshot:
+        """Read live counters and the last completed worker iteration's ownership."""
+        return self._pending.metrics_snapshot(self._capacity)
 
     def run_forever(self) -> None:
         while True:
@@ -92,6 +98,7 @@ class WorkerIteration:
             raise WorkerTerminationRequired("Model worker is unsafe. Process termination required.")
         try:
             self._step()
+            self._capacity = self._allocator.ownership_counts()
         except Exception:
             # Ownership may have changed before the failure. Do no more KV work.
             pending = self._pending.close()
