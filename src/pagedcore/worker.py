@@ -8,10 +8,16 @@ from typing import Protocol
 import torch
 
 from pagedcore.decoder import decode_paged, prefill_paged
-from pagedcore.engine_types import FinishReason, RequestId, RequestState
-from pagedcore.kv_cache import KVAllocator
+from pagedcore.engine_types import EngineError, ErrorCode, FinishReason, RequestId, RequestState
+from pagedcore.kv_cache import KVAllocator, KVStateError
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests
 from pagedcore.weights import TinyLlamaWeights
+
+_WORKER_FAILURE = EngineError(ErrorCode.WORKER_FAILURE, "Generation failed.")
+
+
+class WorkerTerminationRequired(RuntimeError):
+    """The supervisor must terminate the process without reusing worker resources."""
 
 
 class TokenModel(Protocol):
@@ -69,6 +75,10 @@ class WorkerIteration:
         self._model = model
         self._last_tokens: dict[RequestId, int] = {}
 
+    @property
+    def is_ready(self) -> bool:
+        return self._pending.accepting
+
     def run_forever(self) -> None:
         while True:
             self.run_once()
@@ -78,6 +88,22 @@ class WorkerIteration:
     def run_once(self) -> None:
         if current_thread() is not self._worker:
             raise RuntimeError("Worker iteration belongs to the model worker")
+        if not self.is_ready:
+            raise WorkerTerminationRequired("Model worker is unsafe. Process termination required.")
+        try:
+            self._step()
+        except Exception:
+            # Ownership may have changed before the failure. Do no more KV work.
+            pending = self._pending.close()
+            try:
+                for request in (*pending, *self._active.snapshot()):
+                    request.finish(_WORKER_FAILURE)
+            finally:
+                raise WorkerTerminationRequired(
+                    "Model worker is unsafe. Process termination required."
+                ) from None
+
+    def _step(self) -> None:
         for request in self._pending.remove_cancelled():
             reason = request.cancellation_reason
             if reason is not None:
@@ -99,10 +125,14 @@ class WorkerIteration:
         admitted = self._active.try_admit_next(self._pending, self._allocator)
         if admitted is not None:
             if admitted.start_prefill():
-                first_token = self._model.prefill(admitted, self._allocator)
-                self._publish_choice(admitted, first_token)
-                if admitted.state is RequestState.PREFILLING:
-                    admitted.start_decode()
+                try:
+                    first_token = self._model.prefill(admitted, self._allocator)
+                except Exception as error:
+                    self._fail_model_requests((admitted,), error)
+                else:
+                    self._publish_choice(admitted, first_token)
+                    if admitted.state is RequestState.PREFILLING:
+                        admitted.start_decode()
             else:
                 reason = admitted.cancellation_reason
                 if reason is not None:
@@ -115,11 +145,32 @@ class WorkerIteration:
         )
         if batch:
             tokens = tuple(self._last_tokens[request.request_id] for request in batch)
-            choices = self._model.decode(batch, tokens, self._allocator)
+            try:
+                choices = self._model.decode(batch, tokens, self._allocator)
+            except Exception as error:
+                self._fail_model_requests(batch, error)
+                return
             if len(choices) != len(batch):
-                raise ValueError("Model returned an unexpected decode batch size")
+                for request in batch:
+                    request.finish(_WORKER_FAILURE)
+                return
             for request, token in zip(batch, choices, strict=True):
                 self._publish_choice(request, token)
+
+    def _fail_model_requests(
+        self, requests: tuple[GenerationRequest, ...], error: Exception
+    ) -> None:
+        # A CUDA error can surface after launch in an unrelated operation. There
+        # is no safe reuse contract for exceptions escaping the device model.
+        if self._allocator.device.type == "cuda" or isinstance(error, KVStateError):
+            raise error
+        active = self._active.snapshot()
+        if self._allocator.capacity().active_slots != len(active):
+            raise KVStateError("Active slots disagree with KV ownership")
+        for request in active:
+            self._allocator.block_table(request.request_id)
+        for request in requests:
+            request.finish(_WORKER_FAILURE)
 
     def _publish_choice(self, request: GenerationRequest, token: int) -> None:
         reason = request.cancellation_reason
@@ -127,7 +178,17 @@ class WorkerIteration:
             request.finish(reason)
         elif token == 2 and not request.inputs.ignore_eos:
             request.finish(FinishReason.EOS)
-        elif request.publish_token(token):
+        else:
+            self._publish_token(request, token)
+
+    def _publish_token(self, request: GenerationRequest, token: int) -> None:
+        try:
+            published = request.publish_token(token)
+        except Exception:
+            # Publishing touches only this request's mailbox, never the KV ledger.
+            request.finish(_WORKER_FAILURE)
+            return
+        if published:
             if request.output_tokens == request.inputs.max_new_tokens:
                 request.finish(FinishReason.LENGTH)
             else:

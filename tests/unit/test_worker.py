@@ -14,13 +14,14 @@ from pagedcore.engine_types import (
     FinishReason,
     GenerationCancelled,
     GenerationCompleted,
+    GenerationFailed,
     MonotonicTimestamp,
     RequestId,
     RequestState,
 )
-from pagedcore.kv_cache import KVAllocator
+from pagedcore.kv_cache import KVAllocator, KVStateError
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
-from pagedcore.worker import WorkerIteration
+from pagedcore.worker import WorkerIteration, WorkerTerminationRequired
 
 pytestmark = pytest.mark.unit
 
@@ -583,3 +584,197 @@ async def test_slow_consumer_releases_capacity_without_stalling_another_request(
     completed = await asyncio.wait_for(healthy.wait_terminal(), timeout=5)
     assert isinstance(completed, GenerationCompleted)
     assert completed.output_tokens == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["prefill", "decode", "decode_count"])
+async def test_recoverable_model_failure_releases_only_affected_requests(fault: str) -> None:
+    config = PagedCoreConfig()
+    model = FakeModel()
+    worker, pending, active, allocator = make_worker(config, model)
+    running = make_request(config, "running", limit=3)
+    failed = make_request(config, "failed")
+    assert pending.try_enqueue(running)
+    worker.run_once()
+    assert pending.try_enqueue(failed)
+    prefill, decode = model.prefill, model.decode
+
+    def fail_prefill(request: GenerationRequest, pool: KVAllocator) -> int:
+        prefill(request, pool)
+        raise RuntimeError("injected prefill failure after writing KV")
+
+    def fail_decode(
+        requests: tuple[GenerationRequest, ...], tokens: tuple[int, ...], pool: KVAllocator
+    ) -> tuple[int, ...]:
+        assert requests == (running, failed)
+        decode(requests, tokens, pool)
+        if fault == "decode_count":
+            return (6,)
+        raise RuntimeError("injected decode failure after writing KV")
+
+    with patch.object(
+        model,
+        "prefill" if fault == "prefill" else "decode",
+        side_effect=fail_prefill if fault == "prefill" else fail_decode,
+    ):
+        worker.run_once()
+
+    affected = (failed,) if fault == "prefill" else (running, failed)
+    for request in affected:
+        outcome = await asyncio.wait_for(request.wait_terminal(), timeout=5)
+        assert isinstance(outcome, GenerationFailed)
+        assert outcome.error.code is ErrorCode.WORKER_FAILURE
+        assert outcome.error.message == "Generation failed."
+        assert await request.next_token() is None
+    if fault == "prefill":
+        assert isinstance(await running.wait_terminal(), GenerationCompleted)
+    assert allocator.capacity().owned_blocks == 2
+    following = make_request(config, "following", limit=1)
+    assert pending.try_enqueue(following)
+    with patch.object(allocator, "release_all", wraps=allocator.release_all) as release:
+        worker.run_once()
+        worker.run_once()
+        worker.run_once()
+        assert [call.args[0] for call in release.call_args_list] == [
+            running.request_id,
+            failed.request_id,
+            following.request_id,
+        ]
+    assert isinstance(await following.wait_terminal(), GenerationCompleted)
+    assert worker.is_ready
+    assert not active.snapshot()
+    assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["token", "terminal_during_cleanup", "terminal_unavailable"])
+async def test_notification_fault_does_not_strand_request_ownership(fault: str) -> None:
+    config = PagedCoreConfig()
+    worker, pending, active, allocator = make_worker(config, FakeModel())
+    request = make_request(config, "notify")
+    assert pending.try_enqueue(request)
+    if fault == "terminal_during_cleanup":
+        worker.run_once()
+        await asyncio.sleep(0)  # Observe the existing notification before cancellation.
+        request.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+
+    waiter = None
+    if fault != "terminal_unavailable":
+        waiter = asyncio.create_task(request.wait_terminal())
+        await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    schedule = loop.call_soon_threadsafe
+    failures = 0
+
+    def reject_notification(callback):
+        nonlocal failures
+        if failures == 0 or fault == "terminal_unavailable":
+            failures += 1
+            raise RuntimeError("injected rejection on an open loop")
+        return schedule(callback)
+
+    with patch.object(loop, "call_soon_threadsafe", side_effect=reject_notification):
+        worker.run_once()
+        worker.run_once()
+
+    assert failures == (3 if fault == "terminal_unavailable" else 1)
+    outcome = await asyncio.wait_for(waiter or request.wait_terminal(), timeout=5)
+    if fault == "terminal_during_cleanup":
+        assert isinstance(outcome, GenerationCancelled)
+        assert outcome.reason is ErrorCode.CLIENT_DISCONNECTED
+    else:
+        assert isinstance(outcome, GenerationFailed)
+        assert outcome.error.code is ErrorCode.WORKER_FAILURE
+        assert outcome.output_tokens == 0
+    assert await request.next_token() is None
+    assert worker.is_ready
+    assert not active.snapshot()
+    assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["ownership", "ownership_mismatch", "cuda", "release_before", "release_after"]
+)
+async def test_unsafe_failure_stops_serving_without_retrying_cleanup(fault: str) -> None:
+    config = PagedCoreConfig()
+    model = FakeModel()
+    worker, pending, active, allocator = make_worker(config, model)
+    running = make_request(config, "running")
+    waiting = make_request(config, "waiting")
+    assert pending.try_enqueue(running)
+    worker.run_once()
+    assert pending.try_enqueue(waiting)
+    original_release = allocator.release_all
+
+    def fail_release(request_id: RequestId) -> None:
+        if fault == "release_after":
+            original_release(request_id)
+        raise RuntimeError("injected cleanup failure")
+
+    def fail_prefill(request: GenerationRequest, pool: KVAllocator) -> int:
+        if fault == "ownership":
+            raise KVStateError("injected ownership failure")
+        if fault == "ownership_mismatch":
+            original_release(request.request_id)
+        raise RuntimeError("injected model failure")
+
+    if fault.startswith("release_"):
+        running.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+        stage = patch.object(allocator, "release_all", side_effect=fail_release)
+    else:
+        stage = patch.object(model, "prefill", side_effect=fail_prefill)
+
+    device = torch.device("cuda" if fault == "cuda" else "cpu")
+    with (
+        patch.object(KVAllocator, "device", device),
+        patch.object(allocator, "release_all", wraps=original_release) as release,
+        stage as failing_operation,
+    ):
+        with pytest.raises(WorkerTerminationRequired, match="Process termination required"):
+            worker.run_forever()
+        assert not worker.is_ready
+        assert not pending.try_enqueue(make_request(config, "new"))
+        with pytest.raises(WorkerTerminationRequired, match="Process termination required"):
+            worker.run_once()
+        assert failing_operation.call_count == 1
+        release.assert_not_called()
+
+    assert not pending
+    assert isinstance(await waiting.wait_terminal(), GenerationFailed)
+    assert isinstance(
+        await running.wait_terminal(),
+        GenerationCancelled if fault.startswith("release_") else GenerationFailed,
+    )
+    assert active.snapshot() == ((running,) if fault.startswith("release_") else (running, waiting))
+    assert allocator.capacity().owned_blocks == (0 if fault == "release_after" else 1)
+
+
+def test_closed_loop_during_publication_releases_worker_ownership() -> None:
+    config = PagedCoreConfig()
+    worker, pending, active, allocator = make_worker(config, FakeModel())
+    loop = asyncio.new_event_loop()
+
+    async def prepare() -> GenerationRequest:
+        return make_request(config, "closed")
+
+    try:
+        request = loop.run_until_complete(prepare())
+        assert pending.try_enqueue(request)
+        schedule = loop.call_soon_threadsafe
+
+        def close_then_schedule(callback):
+            loop.close()
+            return schedule(callback)
+
+        with patch.object(loop, "call_soon_threadsafe", side_effect=close_then_schedule):
+            worker.run_once()
+            worker.run_once()
+        assert request.state is RequestState.CANCELLED
+        assert request.cancellation_reason is ErrorCode.CLIENT_DISCONNECTED
+        assert request.output_tokens == 0
+        assert worker.is_ready
+        assert not active.snapshot()
+        assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+    finally:
+        loop.close()

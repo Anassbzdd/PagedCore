@@ -79,6 +79,10 @@ class PagedLayerView:
         return (self.length - 1) % 16 + 1
 
 
+class KVStateError(RuntimeError):
+    """The worker cannot rely on the allocator's ownership or ordering."""
+
+
 class KVAllocator:
     """Assign blocks within an existing pool; construct and use on the model worker.
 
@@ -107,6 +111,10 @@ class KVAllocator:
         # Check tables against ownership recorded when physical blocks are assigned.
         self._block_owners: dict[BlockId, RequestId] = {}
         self._decode_appends: dict[RequestId, _TokenAppend] | None = None
+
+    @property
+    def device(self) -> torch.device:
+        return self._pool.device
 
     def create(self, reservation: KVReservation) -> None:
         """Grant credits at admission without assigning physical blocks.
@@ -337,16 +345,16 @@ class KVAllocator:
     def _check_mutation(self) -> None:
         self._check_worker()
         if self._decode_appends is not None:
-            raise RuntimeError("KV mutation is not allowed during a staged decode append")
+            raise KVStateError("KV mutation is not allowed during a staged decode append")
 
     def _check_worker(self) -> None:
         if current_thread() is not self._worker:
-            raise RuntimeError("KV allocator must be used by its owning model worker")
+            raise KVStateError("KV allocator must be used by its owning model worker")
         if (
             self._stream is not None
             and torch.cuda.current_stream(self._pool.device) != self._stream
         ):
-            raise RuntimeError("KV allocator must use its owning CUDA stream")
+            raise KVStateError("KV allocator must use its owning CUDA stream")
 
     def _assert_accounting(self) -> CapacityCounts:
         for request_id, sequence in self._sequences.items():
@@ -358,30 +366,30 @@ class KVAllocator:
                 or len(sequence.blocks) != (sequence.length + 15) // 16
                 or not len(sequence.blocks) <= sequence.reservation.maximum_block_credits <= 128
             ):
-                raise RuntimeError("corrupt KV block table or reservation")
+                raise KVStateError("corrupt KV block table or reservation")
         assigned = [block for sequence in self._sequences.values() for block in sequence.blocks]
         if any(
             type(block) is not int or not 0 <= block < self._pool.shape[2]
             for block in self._free_blocks + assigned
         ):
-            raise RuntimeError("invalid physical KV block")
+            raise KVStateError("invalid physical KV block")
         owned = set(assigned)
         free = set(self._free_blocks)
         if len(assigned) != len(owned):
-            raise RuntimeError("physical KV blocks must have unique owners")
+            raise KVStateError("physical KV blocks must have unique owners")
         if len(self._free_blocks) != len(free):
-            raise RuntimeError("free KV blocks must be unique")
+            raise KVStateError("free KV blocks must be unique")
         if not free.isdisjoint(owned):
-            raise RuntimeError("owned KV blocks must not be free")
+            raise KVStateError("owned KV blocks must not be free")
         if free | owned != set(range(self._pool.shape[2])):
-            raise RuntimeError("KV blocks must cover the pool")
+            raise KVStateError("KV blocks must cover the pool")
         owners = {
             block: request_id
             for request_id, sequence in self._sequences.items()
             for block in sequence.blocks
         }
         if owners != self._block_owners:
-            raise RuntimeError("KV blocks are not owned by the recorded requests")
+            raise KVStateError("KV blocks are not owned by the recorded requests")
         return CapacityCounts(
             total_blocks=self._pool.shape[2],
             free_blocks=len(self._free_blocks),

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
-from queue import Empty, Full, Queue
+from queue import Empty, Queue
 from threading import Event, Lock, Thread, current_thread
 from time import monotonic_ns
 from typing import TYPE_CHECKING
@@ -28,6 +28,10 @@ from pagedcore.engine_types import (
 
 if TYPE_CHECKING:
     from pagedcore.kv_cache import KVAllocator
+
+
+class NotificationError(RuntimeError):
+    """The open consumer loop rejected a notification."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,15 +138,15 @@ class GenerationRequest:
             event = TokenEvent(
                 self.request_id, self._output_tokens, token_id, MonotonicTimestamp(monotonic_ns())
             )
-            try:
-                self._tokens.put_nowait(event)
-            except Full:
+            if self._tokens.full():
                 self._cancellation = ErrorCode.SLOW_CONSUMER
                 return False
             if not self._notify_loop():
                 self._cancellation = ErrorCode.CLIENT_DISCONNECTED
                 self._discard_tokens()
                 return False
+            # The callback takes the same lock and observes the enqueue below.
+            self._tokens.put_nowait(event)
             self._output_tokens += 1
             return True
 
@@ -170,7 +174,12 @@ class GenerationRequest:
             self._work_ready = None
             if not isinstance(terminal, GenerationCompleted):
                 self._discard_tokens()
-            self._notify_loop()
+            try:
+                self._notify_loop()
+            except NotificationError:
+                # Retry the wakeup without rewriting the outcome or blocking cleanup.
+                with suppress(NotificationError):
+                    self._notify_loop()
             return terminal
 
     def _discard_tokens(self) -> None:
@@ -186,9 +195,9 @@ class GenerationRequest:
         if not self._notification_pending:
             try:
                 self._loop.call_soon_threadsafe(self._on_notification)
-            except RuntimeError:
+            except Exception:
                 if not self._loop.is_closed():
-                    raise
+                    raise NotificationError("Consumer notification failed") from None
                 return False
             self._notification_pending = True
         return True
@@ -214,6 +223,9 @@ class GenerationRequest:
             await self._token_ready.wait()
 
     async def wait_terminal(self) -> GenerationTerminal:
+        with self._lock:
+            if self._terminal is not None:
+                return self._terminal
         # A cancelled stream waiter must leave the shared outcome available.
         return await asyncio.shield(self._terminal_future)
 
@@ -227,6 +239,7 @@ class PendingRequests:
         self._lock = Lock()
         self._work_ready = Event()
         self._worker: Thread | None = None
+        self._accepting = True
 
     def bind_worker(self) -> None:
         with self._lock:
@@ -239,8 +252,10 @@ class PendingRequests:
             raise RuntimeError("Pending queue consumption belongs to the model worker")
 
     def try_enqueue(self, request: GenerationRequest) -> bool:
-        """Return false if full or if cancellation arrived before insertion."""
+        """Return false if closed, full, or cancelled before insertion."""
         with self._lock:
+            if not self._accepting:
+                return False
             if request.request_id in self._requests:
                 raise ValueError("Request is already pending")
             if len(self._requests) == self._limit or not request._mark_pending(self._work_ready):
@@ -248,6 +263,19 @@ class PendingRequests:
             self._requests[request.request_id] = request
             self._work_ready.set()
             return True
+
+    @property
+    def accepting(self) -> bool:
+        with self._lock:
+            return self._accepting
+
+    def close(self) -> tuple[GenerationRequest, ...]:
+        self._check_worker()
+        with self._lock:
+            self._accepting = False
+            requests = tuple(self._requests.values())
+            self._requests.clear()
+            return requests
 
     def wait_for_work(self) -> None:
         self._check_worker()

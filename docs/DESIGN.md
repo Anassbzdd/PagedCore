@@ -8,8 +8,9 @@ KV pool, its reservation-aware allocator, single-query paged attention and
 batched one-token paged decode exist. The frozen paging suite passes on T4 under
 the v3 policy. The finite end-to-end generation behavior check is complete.
 The batched workspace and CUDA page-reuse checks passed on T4. Request records
-and bounded queues pass their CPU tests. An ordered worker iteration exists;
-its continuous thread loop and the HTTP service remain planned.
+and bounded queues pass their CPU tests. The ordered worker loop handles
+request failures and stops when ownership is uncertain. The HTTP service
+remains planned.
 [STATUS.md](STATUS.md) distinguishes delivered code from evidence and planned work.
 
 ## Core design decision
@@ -313,7 +314,8 @@ before writing. `block_table` returns an immutable tuple;
 Treat these views as read-only and discard them before changing that request's
 cache. `release_all` returns its physical blocks and removes its credits, cached
 length and active slot without freeing the pool; an unknown or already released
-request raises `KeyError`. Worker cleanup integration remains unimplemented.
+request raises `KeyError`. Worker cleanup releases the reservation before
+removing the terminal request from the active set.
 
 Reservations larger than the entire pool or the 128 blocks addressable by the
 2,048-token context raise `ValueError`; temporarily insufficient unreserved
@@ -518,6 +520,17 @@ Python threads cannot be forcibly stopped by a timed join: [Python thread refere
 If a request’s token queue is full, mark that request as `slow_consumer` and cancel it. On the next worker loop, free its KV blocks, reserved capacity, and active slot, then close the request. Do not wait for space in the queue, because the client may not be reading anymore. The HTTP stream should watch both the token queue and the terminal signal so it can stop cleanly after cancellation. Benchmark clients should always read streamed tokens quickly.
 
 If the pending queue is full, reject the request before starting the stream. If the worker fails, fail affected requests and release safely recoverable resources. Mark the server not ready if ownership or CUDA state is uncertain; terminate when safe in-process cleanup is impossible. Never continue serving with uncertain ownership.
+
+The worker fails a recoverable prefill request or decode batch and releases its
+ownership at the next cleanup boundary. A mailbox failure affects only its own
+request. A failed terminal notification gets one retry. The stored outcome
+remains available to consumers that can observe it even if the loop cannot
+schedule a wakeup.
+
+An allocator ownership fault, a failed cleanup, or an exception escaping a
+CUDA model call closes admission and clears worker readiness. The worker marks
+outstanding requests failed where possible and raises `WorkerTerminationRequired`
+without attempting further KV cleanup. The supervisor owns process termination.
 
 ## Measurements
 
