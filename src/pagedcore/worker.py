@@ -69,7 +69,7 @@ class WorkerIteration:
         allocator: KVAllocator,
         model: TokenModel,
     ) -> None:
-        pending.bind_worker()
+        pending.bind_worker(active)
         self._worker = current_thread()
         self._pending = pending
         self._active = active

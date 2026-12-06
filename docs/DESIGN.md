@@ -232,6 +232,8 @@ HTTP / SSE
 
 FastAPI handles HTTP connections, streaming, and request validation. A separate thread runs the GPU model and owns scheduler/KV mutations. Body reading and validation hold one of four preprocessing slots; acquire without waiting and reject overflow before accumulating a body. Enforce body size during reads. Tokenization runs outside the event loop in a bounded executor, with at most one submitted job per occupied preprocessing slot. Cancellation cannot release a slot while its tokenizer job is still running. Pending insertion is nonblocking; a cancelled preprocessing job cannot later enqueue a request.
 
+Start the lifespan with `uvicorn pagedcore.service:create_app --factory --lifespan on --host localhost --workers 1`. The model thread loads the pinned tokenizer and owned weights, allocates the KV pool after weight loading, and constructs the allocator on the thread that will use it. The app publishes the initialized runtime in one assignment. Readiness then follows the same locked flag that controls worker admission.
+
 When a new request arrives, the HTTP handler tries to add it to the pending FIFO queue, whose default bound is 64 requests. This operation is atomic, so the server can safely reject the request if the queue is already full.
 
 Each request has:
@@ -514,7 +516,7 @@ closure neither performs GPU cleanup nor resets its release status. These are
 allocator/worker implementation and regression-test requirements for P4/P6;
 shared records and validators do not provide cleanup evidence.
 
-Check cancellation before prefill, between iterations, and before publication. A launched GPU operation cannot be interrupted; release occurs at the next safe worker boundary. `WorkerIteration.request_stop()` closes admission and clears readiness, then signals queued and active requests and wakes an idle worker. The worker drains requests, waits for its CUDA stream when applicable, and exits after ownership reaches zero. `WorkerIteration.stop(timeout=...)` requests stop and joins the model thread. The service will set `shutdown_timeout_seconds=10` for this join. A timed join cannot kill a thread. If it remains alive, report failed graceful shutdown and require supervisor/operator process termination; do not free or reuse its live GPU resources. Process termination reclaims resources through the OS/driver and is not evidence of release-once graceful cleanup.
+Check cancellation before prefill, between iterations, and before publication. On shutdown, the worker lets launched GPU work finish before releasing its resources at a safe boundary. `WorkerIteration.request_stop()` closes admission and clears readiness, then signals queued and active requests and wakes an idle worker. The worker waits for its CUDA stream when applicable, drains requests, and exits after ownership reaches zero. The lifespan requests stop and runs `WorkerIteration.stop(timeout=10)` off the event loop. If the join cannot prove safe shutdown, the lifespan reports failure and retains the runtime. The supervisor or operator terminates the process and the OS and driver reclaim its resources. External termination is tracked separately from graceful cleanup.
 
 Python threads cannot be forcibly stopped by a timed join: [Python thread reference](https://docs.python.org/3.11/library/threading.html#thread-objects). The external termination path preserves the one-process/one-model-worker MVP; it adds no second serving worker.
 

@@ -114,7 +114,7 @@ Codes are stable; messages must not echo request content or credentials. After s
 
 - `GET /healthz`: process is alive.
 
-- `GET /readyz`: model, tokenizer, and KV pool are initialized.
+- `GET /readyz`: return `200` when the model, tokenizer, and KV pool are initialized and the worker is accepting requests. Return `503` otherwise.
 
 - `GET /metrics`: Return local server statistics as JSON. Do not include prompt text or generated text. Track totals such as accepted, completed, failed, rejected, cancelled, and emitted tokens. Also report current values such as waiting requests, active sequences, KV-cache blocks in use or reserved, and cached token slots.
 
