@@ -458,10 +458,11 @@ worker loop repeats while pending or active entries need processing, including
 terminal active entries awaiting cleanup. It blocks without a timeout when the
 pending queue and active registry are empty. Successful enqueue and the first
 external cancellation of a queued or admitted request set a shared thread
-event. The worker clears the event before checking the pending queue so an
-enqueue immediately before the wait can still wake it. CPU fake-model tests
-cover the iteration order and idle handoff. Cooperative stop, full lifecycle
-failure handling and T4 execution of this composition remain open.
+event. The worker checks for queued work or shutdown and clears the event
+under the same lock used for enqueue and shutdown, so either can wake it
+immediately before the wait. CPU fake-model tests cover the iteration order,
+idle handoff, cooperative stop and injected failures. T4 execution of this
+composition remains open.
 
 The request lock orders cancellation, publication and terminal resolution.
 The first cancellation signal prevents further publication and wins over a
@@ -513,7 +514,7 @@ closure neither performs GPU cleanup nor resets its release status. These are
 allocator/worker implementation and regression-test requirements for P4/P6;
 shared records and validators do not provide cleanup evidence.
 
-Check cancellation before prefill, between iterations, and before publication. A launched GPU operation cannot be interrupted; release occurs at the next safe worker boundary. Shutdown first clears readiness and stops admission, then cancels work and wakes an idle worker. Wait at most `shutdown_timeout_seconds=10` for cooperative cleanup and worker exit. A timed join cannot kill a thread. If it remains alive, report failed graceful shutdown and require supervisor/operator process termination; do not free or reuse its live GPU resources. Process termination reclaims resources through the OS/driver and is not evidence of release-once graceful cleanup.
+Check cancellation before prefill, between iterations, and before publication. A launched GPU operation cannot be interrupted; release occurs at the next safe worker boundary. `WorkerIteration.request_stop()` closes admission and clears readiness, then signals queued and active requests and wakes an idle worker. The worker drains requests, waits for its CUDA stream when applicable, and exits after ownership reaches zero. `WorkerIteration.stop(timeout=...)` requests stop and joins the model thread. The service will set `shutdown_timeout_seconds=10` for this join. A timed join cannot kill a thread. If it remains alive, report failed graceful shutdown and require supervisor/operator process termination; do not free or reuse its live GPU resources. Process termination reclaims resources through the OS/driver and is not evidence of release-once graceful cleanup.
 
 Python threads cannot be forcibly stopped by a timed join: [Python thread reference](https://docs.python.org/3.11/library/threading.html#thread-objects). The external termination path preserves the one-process/one-model-worker MVP; it adds no second serving worker.
 

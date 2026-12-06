@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 5, 2026. **The next gate is P6.10, cooperative worker stop.**
+Updated December 6, 2026. **The next gate is P7.1, app lifespan and shutdown.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -20,6 +20,7 @@ reported score differences.
 | Fake-model scheduling | December 4 CPU-only [worker tests](../tests/unit/test_worker.py) on the working tree based on `d3ffb99` verify FIFO under credit pressure, recovery after cleanup, the 32-slot default, one prefill per iteration, arrivals during decode, per-iteration progress and cancellation through resource release. The focused suite passed 39 tests and the routine non-GPU suite passed 874. Ruff and strict mypy passed. |
 | Worker failure handling | December 5 [CPU fault tests](../tests/unit/test_worker.py) on the working tree based on `0bbd02f` cover prefill, decode, publication and cleanup. They check release exactly once after recovery and readiness loss without further KV cleanup after unsafe faults. The focused suite passed 148 tests and the routine non-GPU suite passed 886. Ruff and strict mypy passed. The CUDA fault was simulated. The Windows test run used an in-process asyncio wakeup because the default loop could not open its loopback socket. |
 | Worker instrumentation | December 5 [CPU evidence](../results/validation/2026-12-05-p6.9-cpu.json) on the working tree based on `df0fc38` verifies lifecycle timestamps, latency summaries, outcome counts, and ownership through cleanup. The focused suite passed 171 tests and the routine non-GPU suite passed 891. Ruff and strict mypy passed. Worker timing has no T4 validation. |
+| Cooperative worker stop | December 6 [CPU worker and request tests](../tests/unit/test_worker.py) on the working tree based on `376a121` passed 61 cases. They cover idle wakeup, stop during prefill/decode, reservation rollback, zero ownership after join, and escalation without reclamation while a model call is blocked. The routine non-GPU suite passed 896 cases, and Ruff and strict mypy passed. T4 shutdown and external process termination remain unverified. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -50,8 +51,8 @@ for the exact replay notebook and the command to package changed source.
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
 - **P6.8** has CPU failure-injection coverage. Real T4 device-failure validation
   remains open.
-- **P6.10** is cooperative stopping at safe worker boundaries, including
-  release on normal stop and process escalation for a stuck worker.
+- **P7.1** will wire cooperative worker stop into the app lifespan and apply
+  the ten-second join budget.
   HTTP/SSE, independent model coverage, held-out quality, benchmarks and
   release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)

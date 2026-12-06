@@ -16,6 +16,7 @@ from pagedcore.engine_types import (
     GenerationCancelled,
     GenerationCompleted,
     GenerationFailed,
+    KVReservation,
     MonotonicTimestamp,
     RequestId,
     RequestState,
@@ -288,6 +289,174 @@ async def test_enqueue_between_idle_check_and_wait_is_not_lost() -> None:
     outcome = await asyncio.wait_for(request.wait_terminal(), timeout=5)
     assert isinstance(outcome, GenerationCompleted)
     assert outcome.output_tokens == 4
+
+
+@pytest.mark.asyncio
+async def test_stop_wakes_idle_worker_even_before_it_enters_event_wait() -> None:
+    config = PagedCoreConfig()
+    pending = PendingRequests(config)
+    model = FakeModel()
+    entering_wait = Event()
+    allow_wait = Event()
+    ready: Future[WorkerIteration] = Future()
+    wait = pending._work_ready.wait
+
+    def wait_at_idle() -> None:
+        entering_wait.set()
+        assert allow_wait.wait(timeout=5)
+        assert wait(timeout=5), "Worker stop wakeup was lost"
+
+    def run_worker() -> None:
+        worker, _, active, allocator = make_worker(config, model, pending=pending)
+        ready.set_result(worker)
+        worker.run_forever()
+        assert not active.snapshot()
+        assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+
+    with patch.object(pending._work_ready, "wait", side_effect=wait_at_idle) as idle_wait:
+        thread = Thread(target=run_worker, daemon=True)
+        thread.start()
+        try:
+            worker = ready.result(timeout=5)
+            assert await asyncio.to_thread(entering_wait.wait, 5)
+            worker.request_stop()
+            worker.request_stop()
+            assert not worker.is_ready
+            assert not pending.try_enqueue(make_request(config, "late"))
+            allow_wait.set()
+            await asyncio.to_thread(worker.stop, timeout=5)
+        finally:
+            pending.request_stop()
+            allow_wait.set()
+            thread.join(5)
+    idle_wait.assert_called_once_with()
+    assert not thread.is_alive()
+    assert not model.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "stuck"),
+    [
+        pytest.param("prefill", False, id="graceful-prefill"),
+        pytest.param("decode", False, id="graceful-decode"),
+        pytest.param("decode", True, id="stuck-decode"),
+    ],
+)
+async def test_stop_during_model_call_drains_work_or_reports_timeout(
+    phase: str, stuck: bool
+) -> None:
+    config = PagedCoreConfig()
+    pending = PendingRequests(config)
+    running = make_request(config, "running")
+    queued = make_request(config, "queued")
+    assert pending.try_enqueue(running)
+    assert pending.try_enqueue(queued)
+    in_model = Event()
+    allow_model_return = Event()
+
+    class BlockingModel(FakeModel):
+        def prefill(self, request: GenerationRequest, allocator: KVAllocator) -> int:
+            token = super().prefill(request, allocator)
+            if phase == "prefill":
+                self.wait_in_model(allocator)
+            return token
+
+        def decode(
+            self,
+            requests: tuple[GenerationRequest, ...],
+            tokens: tuple[int, ...],
+            allocator: KVAllocator,
+        ) -> tuple[int, ...]:
+            choices = super().decode(requests, tokens, allocator)
+            self.wait_in_model(allocator)
+            return choices
+
+        def wait_in_model(self, allocator: KVAllocator) -> None:
+            before = allocator.capacity()
+            assert before.owned_blocks == before.reserved_blocks == before.active_slots == 1
+            in_model.set()
+            assert allow_model_return.wait(timeout=10)
+            assert allocator.capacity() == before
+
+    model = BlockingModel()
+    ready: Future[tuple[WorkerIteration, Mock]] = Future()
+    final_capacity: Future[CapacityCounts] = Future()
+
+    def run_worker() -> None:
+        worker, _, active, allocator = make_worker(config, model, pending=pending)
+        with patch.object(allocator, "release_all", wraps=allocator.release_all) as release:
+            ready.set_result((worker, release))
+            worker.run_forever()
+            assert not active.snapshot()
+            final_capacity.set_result(allocator.capacity())
+
+    thread = Thread(target=run_worker, daemon=True)
+    thread.start()
+    try:
+        worker, release = ready.result(timeout=5)
+        assert await asyncio.to_thread(in_model.wait, 5)
+        if stuck:
+            with pytest.raises(WorkerTerminationRequired, match="shutdown budget"):
+                await asyncio.to_thread(worker.stop, timeout=0.01)
+            assert thread.is_alive()
+        else:
+            worker.request_stop()
+        assert not worker.is_ready
+        assert not pending.try_enqueue(make_request(config, "late"))
+        assert running.cancellation_reason is ErrorCode.SERVER_SHUTDOWN
+        assert queued.cancellation_reason is ErrorCode.SERVER_SHUTDOWN
+        release.assert_not_called()
+        assert len(pending) == 1
+        if not stuck:
+            allow_model_return.set()
+            await asyncio.to_thread(worker.stop, timeout=5)
+    finally:
+        # Unblock the fake only after checking that a timed-out join did not reclaim it.
+        pending.request_stop()
+        allow_model_return.set()
+        thread.join(5)
+
+    assert not thread.is_alive()
+    release.assert_called_once_with(running.request_id)
+    assert final_capacity.result(timeout=0) == CapacityCounts(4, 4, 0, 0, 0, 0)
+    assert not pending
+    for request, count in ((running, int(phase == "decode")), (queued, 0)):
+        outcome = await asyncio.wait_for(request.wait_terminal(), timeout=5)
+        assert isinstance(outcome, GenerationCancelled)
+        assert outcome.reason is ErrorCode.SERVER_SHUTDOWN
+        assert outcome.output_tokens == count
+        assert await asyncio.wait_for(request.next_token(), timeout=5) is None
+    assert model.calls == (
+        [("prefill", ("running",)), ("decode", ("running",))]
+        if phase == "decode"
+        else [("prefill", ("running",))]
+    )
+
+
+@pytest.mark.asyncio
+async def test_stop_racing_with_reservation_rolls_back_before_prefill() -> None:
+    config = PagedCoreConfig()
+    model = FakeModel()
+    worker, pending, active, allocator = make_worker(config, model)
+    request = make_request(config, "queued")
+    assert pending.try_enqueue(request)
+    create = allocator.create
+
+    def reserve_then_stop(reservation: KVReservation) -> None:
+        create(reservation)
+        worker.request_stop()
+
+    with patch.object(allocator, "create", side_effect=reserve_then_stop):
+        worker.run_forever()
+
+    assert not model.calls
+    assert not pending
+    assert not active.snapshot()
+    assert allocator.capacity() == CapacityCounts(4, 4, 0, 0, 0, 0)
+    outcome = await asyncio.wait_for(request.wait_terminal(), timeout=5)
+    assert isinstance(outcome, GenerationCancelled)
+    assert outcome.reason is ErrorCode.SERVER_SHUTDOWN
 
 
 @pytest.mark.asyncio
