@@ -2,7 +2,7 @@
 
 This table maps [MVP acceptance criteria](SPEC.md#acceptance-criteria) to their
 implementation owners, current support and remaining evidence. The frozen paging criterion AC-04 now has complete T4 evidence; broader final acceptance remains open because independent model quality and service gates remain unfinished.
-The current gate is [Phase 6](STATUS.md#next-implementation-gate).
+The current gate is [P7.3](STATUS.md#next-implementation-gate).
 Task IDs are defined in the public [phase map](VALIDATION_PLAN.md#build-order).
 A `pending` path names intended evidence, not a file that already exists.
 
@@ -29,7 +29,7 @@ evidence closes artifact delivery. Follow the
 |---|---|---|
 | Environment attribution | P1.5–P1.6, P9.2 | Actual setup/commands, source/lock hashes, selected GPU identity, CUDA repeatability and test counts; retained for the allocator revision |
 | Bounded worker-to-loop delivery and terminal order | P6.1, P6.4–P6.5, P6.7–P6.8, P7.4–P7.7 | [CPU request tests](../tests/unit/test_requests.py) cover stalled/closed loops, notification rearming, cancellation and draining buffered tokens after successful generation. [CPU worker tests](../tests/unit/test_worker.py) verify a full mailbox cancels and releases its request while another request completes. HTTP done/blocked-send tests remain pending |
-| Ingress bounds and raw-prompt contract | P2.3–P2.4, P7.2–P7.3, P7.7 | Fixtures/special-token checks exist; body/tokenizer bounds, strict HTTP schema and error envelopes remain pending |
+| Ingress bounds and raw-prompt contract | P2.3–P2.4, P7.2–P7.3, P7.7 | [CPU preprocessing tests](../tests/service/test_preprocessing.py) cover body/tokenizer bounds, strict fields, raw prompt handling and pre-stream rejection reasons. HTTP error envelopes and black-box endpoint coverage remain pending |
 | Safe CUDA reuse and shutdown | P5.7, P6.4, P6.10, P7.1, P8.5–P8.7 | [T4 reuse review](validation/2026-11-22-paged-workspace-t4-review.md) verifies ordering and the isolated abort control. [CPU lifespan tests](../tests/service/test_lifespan.py) verify cooperative shutdown and external process termination. T4 service fault handling and shutdown remain pending |
 | Measurements and memory | P2.1, P3.7, P5.7, P6.9, P8.2–P8.6 | [CPU worker tests](../tests/unit/test_worker.py) verify live worker timing, bounded aggregates and ownership snapshots. [T4 workspace review](validation/2026-11-22-paged-workspace-t4-review.md) verifies paged/batched workspace for the tested defaults. Transport instrumentation and service memory remain pending |
 | Comparable benchmarks and mechanism coverage | P10.1–P10.9, P11.1–P11.7 | Dispatch lag, granularity, terminal/deadline accounting, sampled memory and labeled mechanism experiments (pending) |

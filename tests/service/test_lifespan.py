@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import torch
+from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 
 from pagedcore import service
@@ -71,10 +72,11 @@ async def test_readiness_follows_initialization_and_worker_shutdown(monkeypatch)
     original_stop = service.WorkerIteration.stop
 
     def stop(worker, *, timeout):
-        assert timeout == 10
+        assert timeout == 5
         stopping.set()
         original_stop(worker, timeout=timeout)
 
+    monkeypatch.setenv("PAGEDCORE_SHUTDOWN_TIMEOUT_SECONDS", "5")
     monkeypatch.setattr(service.WorkerIteration, "stop", stop)
     with fake_runtime(model) as (tokenizer, load_tokenizer, load_weights, allocate_pool):
 
@@ -106,10 +108,26 @@ async def test_readiness_follows_initialization_and_worker_shutdown(monkeypatch)
                 allocate_pool.assert_called_once_with(config)
                 assert (await client.get("/readyz")).status_code == 200
                 active = make_request("active")
-                queued = make_request("queued")
                 assert runtime.pending.try_enqueue(active)
                 assert await asyncio.to_thread(model.entered.wait, 5)
-                assert runtime.pending.try_enqueue(queued)
+                tokenizer.encode.return_value = [1]
+
+                async def receive():
+                    return {
+                        "type": "http.request",
+                        "body": b'{"prompt":"x","max_new_tokens":2}',
+                    }
+
+                queued = await service.prepare_generation(
+                    Request(
+                        {
+                            "type": "http",
+                            "app": app,
+                            "headers": [(b"content-type", b"application/json")],
+                        },
+                        receive,
+                    )
+                )
             finally:
                 shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
                 try:

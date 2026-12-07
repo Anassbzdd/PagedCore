@@ -33,6 +33,10 @@ def test_load_config_uses_documented_defaults() -> None:
         token_queue_size=32,
         bind_address="localhost",
         log_level=LogLevel.INFO,
+        max_request_body_bytes=262144,
+        max_preprocessing_requests=4,
+        stream_write_timeout_seconds=10.0,
+        shutdown_timeout_seconds=10.0,
     )
 
 
@@ -46,6 +50,10 @@ def test_load_config_applies_operational_overrides() -> None:
             "PAGEDCORE_TOKEN_QUEUE_SIZE": "8",
             "PAGEDCORE_BIND_ADDRESS": "127.0.0.1",
             "PAGEDCORE_LOG_LEVEL": "debug",
+            "PAGEDCORE_MAX_REQUEST_BODY_BYTES": "262144",
+            "PAGEDCORE_MAX_PREPROCESSING_REQUESTS": "2",
+            "PAGEDCORE_STREAM_WRITE_TIMEOUT_SECONDS": "1.5",
+            "PAGEDCORE_SHUTDOWN_TIMEOUT_SECONDS": "2.5",
         }
     )
 
@@ -56,6 +64,10 @@ def test_load_config_applies_operational_overrides() -> None:
     assert config.token_queue_size == 8
     assert config.bind_address == "127.0.0.1"
     assert config.log_level is LogLevel.DEBUG
+    assert config.max_request_body_bytes == 262144
+    assert config.max_preprocessing_requests == 2
+    assert config.stream_write_timeout_seconds == 1.5
+    assert config.shutdown_timeout_seconds == 2.5
 
 
 def test_config_is_immutable() -> None:
@@ -73,6 +85,7 @@ def test_config_is_immutable() -> None:
         ("PAGEDCORE_MAX_PENDING_REQUESTS", "0"),
         ("PAGEDCORE_MAX_ACTIVE_SEQUENCES", "0"),
         ("PAGEDCORE_TOKEN_QUEUE_SIZE", "0"),
+        ("PAGEDCORE_MAX_PREPROCESSING_REQUESTS", "0"),
     ],
 )
 def test_load_config_rejects_non_positive_operational_limits(name: str, value: str) -> None:
@@ -89,6 +102,8 @@ def test_load_config_rejects_non_positive_operational_limits(name: str, value: s
         ("max_active_sequences", 2.0),
         ("token_queue_size", False),
         ("context_limit", 2048.0),
+        ("max_request_body_bytes", 262144.0),
+        ("max_preprocessing_requests", True),
     ],
 )
 def test_config_rejects_non_integer_numeric_values(name: str, value: object) -> None:
@@ -106,6 +121,7 @@ def test_config_rejects_non_integer_numeric_values(name: str, value: object) -> 
         ("PAGEDCORE_DEFAULT_MAX_NEW_TOKENS", "64"),
         ("PAGEDCORE_MAX_NEW_TOKENS", "512"),
         ("PAGEDCORE_BLOCK_TOKENS", "32"),
+        ("PAGEDCORE_MAX_REQUEST_BODY_BYTES", "262145"),
     ],
 )
 def test_load_config_rejects_changes_to_fixed_contract(name: str, value: str) -> None:
@@ -116,6 +132,21 @@ def test_load_config_rejects_changes_to_fixed_contract(name: str, value: str) ->
 def test_load_config_rejects_non_integer_values() -> None:
     with pytest.raises(ConfigurationError, match="PAGEDCORE_KV_POOL_MIB must be an integer"):
         load_config({"PAGEDCORE_KV_POOL_MIB": "eight-gib"})
+
+
+@pytest.mark.parametrize(
+    "name", ["PAGEDCORE_STREAM_WRITE_TIMEOUT_SECONDS", "PAGEDCORE_SHUTDOWN_TIMEOUT_SECONDS"]
+)
+@pytest.mark.parametrize("value", ["0", "-1", "NaN", "inf", "ten"])
+def test_load_config_rejects_invalid_timeouts(name: str, value: str) -> None:
+    with pytest.raises(ConfigurationError):
+        load_config({name: value})
+
+
+@pytest.mark.parametrize("name", ["stream_write_timeout_seconds", "shutdown_timeout_seconds"])
+def test_config_rejects_boolean_timeouts(name: str) -> None:
+    with pytest.raises(ConfigurationError, match=name):
+        PagedCoreConfig(**{name: True})
 
 
 def test_load_config_rejects_invalid_bind_address() -> None:

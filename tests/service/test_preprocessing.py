@@ -1,0 +1,217 @@
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, current_thread
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import Request
+from starlette.requests import ClientDisconnect
+
+from pagedcore import service
+from pagedcore.config import PagedCoreConfig
+from pagedcore.engine_types import ErrorCode
+from pagedcore.requests import PendingRequests
+
+pytestmark = [pytest.mark.service, pytest.mark.asyncio]
+
+
+@pytest.fixture
+def runtime():
+    config = PagedCoreConfig(max_pending_requests=1)
+    tokenizer = Mock()
+    tokenizer.encode.return_value = [1, 42]
+    pending = PendingRequests(config)
+    worker = Mock(spec=service.WorkerIteration)
+    worker.is_ready = True
+    with ThreadPoolExecutor(max_workers=config.max_preprocessing_requests) as executor:
+        yield service._Runtime(tokenizer, pending, worker, config, 128, executor)
+
+
+def incoming(runtime, *chunks, content_type="application/json", content_length=None):
+    headers = [(b"content-type", content_type.encode())]
+    if content_length is not None:
+        headers.append((b"content-length", str(content_length).encode()))
+    receive = AsyncMock(
+        side_effect=[
+            {"type": "http.request", "body": chunk, "more_body": index < len(chunks) - 1}
+            for index, chunk in enumerate(chunks)
+        ]
+    )
+    app = service.create_app()
+    app.state.runtime = runtime
+    return Request({"type": "http", "app": app, "headers": headers}, receive)
+
+
+async def rejects(request, code):
+    with pytest.raises(service.PreprocessingError) as rejected:
+        await service.prepare_generation(request)
+    assert rejected.value.code is code
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"[]",
+        b"{",
+        b"{}",
+        b'{"prompt":""}',
+        b'{"prompt":null}',
+        b'{"prompt":"x","unknown":1}',
+        b'{"prompt":"x","prompt":"y"}',
+        b'{"prompt":"x","max_new_tokens":null}',
+        b'{"prompt":"x","max_new_tokens":true}',
+        b'{"prompt":"x","max_new_tokens":1.0}',
+        b'{"prompt":"x","max_new_tokens":"1"}',
+        b'{"prompt":"x","max_new_tokens":0}',
+        b'{"prompt":"x","max_new_tokens":257}',
+        b'{"prompt":"x","ignore_eos":null}',
+        b'{"prompt":"x","ignore_eos":1}',
+        b'{"prompt":"\\ud800"}',
+        b'{"prompt":"\xff"}',
+    ],
+)
+async def test_strict_json_fields(runtime, body):
+    await rejects(incoming(runtime, body), ErrorCode.INVALID_REQUEST)
+    runtime.tokenizer.encode.assert_not_called()
+    assert runtime.preprocessing_in_use == len(runtime.pending) == 0
+
+
+async def test_requires_json_media_type(runtime):
+    request = incoming(runtime, b'{"prompt":"x"}', content_type="text/plain")
+    await rejects(request, ErrorCode.INVALID_REQUEST)
+    runtime.tokenizer.encode.assert_not_called()
+
+
+@pytest.mark.parametrize("content_length", [None, 1])
+async def test_body_cap_counts_bytes_and_stops_reading(runtime, content_length):
+    cap = runtime.config.max_request_body_bytes
+    request = incoming(runtime, b"x" * cap, b"x", b"unread", content_length=content_length)
+    await rejects(request, ErrorCode.REQUEST_BODY_TOO_LARGE)
+    assert request.receive.await_count == 2
+    runtime.tokenizer.encode.assert_not_called()
+    assert runtime.preprocessing_in_use == 0
+
+
+async def test_raw_ids_and_defaults_at_exact_body_and_context_limits(runtime):
+    main_thread = current_thread()
+    ids = [1] + [42] * 1919
+
+    def encode(prompt, **options):
+        assert current_thread() is not main_thread
+        assert prompt == " \t "
+        assert options == {"add_special_tokens": True, "truncation": False}
+        return ids
+
+    runtime.tokenizer.encode.side_effect = encode
+    body = json.dumps({"prompt": " \t "}).encode().ljust(runtime.config.max_request_body_bytes)
+    result = await service.prepare_generation(
+        incoming(runtime, body, content_type="Application/JSON; charset=utf-8")
+    )
+    assert result.inputs.prompt_ids == tuple(ids)
+    assert result.inputs.max_new_tokens == 128
+    assert result.inputs.ignore_eos is False
+    assert runtime.pending.peek() is result
+    assert runtime.preprocessing_in_use == 0
+
+
+async def test_context_then_idle_pool_then_atomic_pending_capacity(runtime):
+    runtime.total_kv_blocks = 1
+    body = b'{"prompt":"x","max_new_tokens":2,"ignore_eos":true}'
+    accepted = await service.prepare_generation(incoming(runtime, body))
+    assert accepted.inputs.ignore_eos is True
+
+    runtime.tokenizer.encode.return_value = [1] * 2047
+    await rejects(incoming(runtime, body), ErrorCode.CONTEXT_LIMIT_EXCEEDED)
+    runtime.tokenizer.encode.return_value = [1] * 16
+    await rejects(incoming(runtime, body), ErrorCode.KV_CAPACITY_EXCEEDED)
+    runtime.tokenizer.encode.return_value = [1] * 15
+    await rejects(incoming(runtime, body), ErrorCode.PENDING_QUEUE_FULL)
+    assert runtime.pending.peek() is accepted
+
+
+async def test_unready_request_does_not_read_the_body():
+    request = incoming(None, b"invalid")
+    await rejects(request, ErrorCode.MODEL_UNAVAILABLE)
+    request.receive.assert_not_called()
+
+
+async def test_admission_can_close_during_tokenization(runtime):
+    def encode(*_args, **_kwargs):
+        runtime.pending.request_stop()
+        return [1]
+
+    runtime.tokenizer.encode.side_effect = encode
+    await rejects(incoming(runtime, b'{"prompt":"x"}'), ErrorCode.MODEL_UNAVAILABLE)
+    assert runtime.preprocessing_in_use == len(runtime.pending) == 0
+
+
+async def test_body_read_holds_a_slot_and_disconnect_releases_it(runtime):
+    entered = asyncio.Event()
+    disconnect = asyncio.Event()
+
+    async def receive():
+        entered.set()
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    request = incoming(runtime, b"")
+    reading = asyncio.create_task(service.prepare_generation(Request(request.scope, receive)))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert runtime.preprocessing_in_use == 1
+    finally:
+        disconnect.set()
+        with pytest.raises(ClientDisconnect):
+            await reading
+    assert runtime.preprocessing_in_use == 0
+    runtime.tokenizer.encode.assert_not_called()
+
+
+async def test_cancelled_tokenization_holds_capacity_until_the_job_exits(runtime):
+    loop = asyncio.get_running_loop()
+    started = [asyncio.Event() for _ in range(4)]
+    resume = [Event() for _ in range(4)]
+
+    def encode(prompt, **_options):
+        if prompt == "replacement":
+            return [1, 42]
+        index = int(prompt)
+        loop.call_soon_threadsafe(started[index].set)
+        assert resume[index].wait(timeout=10)
+        return [1, index]
+
+    def request(prompt):
+        return incoming(runtime, json.dumps({"prompt": prompt, "max_new_tokens": 1}).encode())
+
+    runtime.tokenizer.encode.side_effect = encode
+    tasks = [asyncio.create_task(service.prepare_generation(request(str(i)))) for i in range(4)]
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), 5)
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+
+        assert runtime.preprocessing_in_use == 4
+        overflow = request("replacement")
+        await rejects(overflow, ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED)
+        overflow.receive.assert_not_called()
+        assert runtime.tokenizer.encode.call_count == 4
+
+        resume[0].set()
+        done, _ = await asyncio.wait(
+            runtime.tokenizer_jobs, timeout=5, return_when=asyncio.FIRST_COMPLETED
+        )
+        assert done
+        assert runtime.preprocessing_in_use == 3
+        assert len(runtime.pending) == 0
+        accepted = await service.prepare_generation(request("replacement"))
+        assert runtime.pending.peek() is accepted
+    finally:
+        for task in tasks:
+            task.cancel()
+        for event in resume:
+            event.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if runtime.tokenizer_jobs:
+            await asyncio.wait(runtime.tokenizer_jobs, timeout=5)

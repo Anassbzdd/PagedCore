@@ -120,16 +120,18 @@ class GenerationRequest:
                 if self._work_ready is not None:
                     self._work_ready.set()
 
-    def _mark_pending(self, work_ready: Event, measurements: WorkerMeasurements) -> bool:
+    def _mark_pending(
+        self, work_ready: Event, measurements: WorkerMeasurements
+    ) -> CancellationReason | None:
         with self._lock:
             if self._cancellation is not None:
-                return False
+                return self._cancellation
             self._transition(RequestState.PENDING)
             self._arrival = MonotonicTimestamp(monotonic_ns())
             self._measurements = measurements
             measurements.accept()
             self._work_ready = work_ready
-            return True
+            return None
 
     def _mark_admitted(self) -> bool:
         with self._lock:
@@ -301,18 +303,23 @@ class PendingRequests:
 
     def try_enqueue(self, request: GenerationRequest) -> bool:
         """Return false if closed, full, or cancelled before insertion."""
+        return self.try_enqueue_with_error(request) is None
+
+    def try_enqueue_with_error(self, request: GenerationRequest) -> ErrorCode | None:
+        """Insert atomically and return the reason for any rejection."""
         with self._lock:
             if not self._accepting:
-                return False
+                return ErrorCode.MODEL_UNAVAILABLE
             if request.request_id in self._requests:
                 raise ValueError("Request is already pending")
-            if len(self._requests) == self._limit or not request._mark_pending(
-                self._work_ready, self._measurements
-            ):
-                return False
+            if len(self._requests) == self._limit:
+                return ErrorCode.PENDING_QUEUE_FULL
+            cancellation = request._mark_pending(self._work_ready, self._measurements)
+            if cancellation is not None:
+                return cancellation
             self._requests[request.request_id] = request
             self._work_ready.set()
-            return True
+            return None
 
     def metrics_snapshot(self, capacity: CapacityCounts) -> WorkerMetricsSnapshot:
         with self._lock:

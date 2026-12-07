@@ -4,6 +4,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from math import isfinite
 
 MODEL_ID = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
 MODEL_REVISION = "af8e934848d8dd00074cc2cd8a40a9b05c3b011e"
@@ -37,6 +38,10 @@ class PagedCoreConfig:
     token_queue_size: int = 32
     bind_address: str = "localhost"
     log_level: LogLevel = LogLevel.INFO
+    max_request_body_bytes: int = 262144
+    max_preprocessing_requests: int = 4
+    stream_write_timeout_seconds: float = 10.0
+    shutdown_timeout_seconds: float = 10.0
 
     def __post_init__(self) -> None:
         integer_values = (
@@ -50,6 +55,8 @@ class PagedCoreConfig:
             ("max_pending_requests", self.max_pending_requests),
             ("max_active_sequences", self.max_active_sequences),
             ("token_queue_size", self.token_queue_size),
+            ("max_request_body_bytes", self.max_request_body_bytes),
+            ("max_preprocessing_requests", self.max_preprocessing_requests),
         )
         for name, integer_value in integer_values:
             if not isinstance(integer_value, int) or isinstance(integer_value, bool):
@@ -63,6 +70,7 @@ class PagedCoreConfig:
             ("default_max_new_tokens", self.default_max_new_tokens, 128),
             ("max_new_tokens", self.max_new_tokens, 256),
             ("block_tokens", self.block_tokens, 16),
+            ("max_request_body_bytes", self.max_request_body_bytes, 262144),
         )
         for name, fixed_value, expected in fixed_values:
             if fixed_value != expected:
@@ -74,10 +82,24 @@ class PagedCoreConfig:
             ("max_pending_requests", self.max_pending_requests),
             ("max_active_sequences", self.max_active_sequences),
             ("token_queue_size", self.token_queue_size),
+            ("max_preprocessing_requests", self.max_preprocessing_requests),
         )
         for name, positive_value in positive_values:
             if positive_value <= 0:
                 raise ConfigurationError(f"{name} must be greater than zero")
+
+        for name, timeout in (
+            ("stream_write_timeout_seconds", self.stream_write_timeout_seconds),
+            ("shutdown_timeout_seconds", self.shutdown_timeout_seconds),
+        ):
+            if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+                raise ConfigurationError(f"{name} must be a finite positive number")
+            try:
+                valid_timeout = timeout > 0 and isfinite(timeout)
+            except OverflowError:
+                valid_timeout = False
+            if not valid_timeout:
+                raise ConfigurationError(f"{name} must be a finite positive number")
 
         if not isinstance(self.bind_address, str):
             raise ConfigurationError("bind_address must be a string")
@@ -108,6 +130,16 @@ def _read_log_level(environment: Mapping[str, str]) -> LogLevel:
         raise ConfigurationError(f"PAGEDCORE_LOG_LEVEL must be one of: {choices}") from error
 
 
+def _read_float(environment: Mapping[str, str], name: str, default: float) -> float:
+    raw_value = environment.get(name)
+    if raw_value is None:
+        return default
+    try:
+        return float(raw_value)
+    except ValueError as error:
+        raise ConfigurationError(f"{name} must be a number") from error
+
+
 def load_config(environment: Mapping[str, str] | None = None) -> PagedCoreConfig:
     source = os.environ if environment is None else environment
     return PagedCoreConfig(
@@ -125,4 +157,10 @@ def load_config(environment: Mapping[str, str] | None = None) -> PagedCoreConfig
         token_queue_size=_read_int(source, "PAGEDCORE_TOKEN_QUEUE_SIZE", 32),
         bind_address=source.get("PAGEDCORE_BIND_ADDRESS", "localhost"),
         log_level=_read_log_level(source),
+        max_request_body_bytes=_read_int(source, "PAGEDCORE_MAX_REQUEST_BODY_BYTES", 262144),
+        max_preprocessing_requests=_read_int(source, "PAGEDCORE_MAX_PREPROCESSING_REQUESTS", 4),
+        stream_write_timeout_seconds=_read_float(
+            source, "PAGEDCORE_STREAM_WRITE_TIMEOUT_SECONDS", 10.0
+        ),
+        shutdown_timeout_seconds=_read_float(source, "PAGEDCORE_SHUTDOWN_TIMEOUT_SECONDS", 10.0),
     )

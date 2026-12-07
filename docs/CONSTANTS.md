@@ -82,16 +82,23 @@ environment values with the `PAGEDCORE_` prefix. It does not load a `.env` file.
 | Pending request limit | `PAGEDCORE_MAX_PENDING_REQUESTS` | `64` |
 | Active sequence limit | `PAGEDCORE_MAX_ACTIVE_SEQUENCES` | `32` |
 | Per-request token queue size | `PAGEDCORE_TOKEN_QUEUE_SIZE` | `32` |
+| Maximum request body bytes | `PAGEDCORE_MAX_REQUEST_BODY_BYTES` | `262144` |
+| Preprocessing request limit | `PAGEDCORE_MAX_PREPROCESSING_REQUESTS` | `4` |
+| Shutdown timeout in seconds | `PAGEDCORE_SHUTDOWN_TIMEOUT_SECONDS` | `10` |
+| Stream write timeout in seconds | `PAGEDCORE_STREAM_WRITE_TIMEOUT_SECONDS` | `10` |
 | Bind address | `PAGEDCORE_BIND_ADDRESS` | `localhost` |
 | Log level | `PAGEDCORE_LOG_LEVEL` | `INFO` |
 
-Model identity, context and output bounds, and block size are fixed by the MVP
+Model identity, context and output bounds, block size, and body size are fixed by the MVP
 contract. Setting their environment variables to another value fails configuration
-loading. Pool, queue, active-sequence, bind, and log settings are configurable; numeric
-capacity settings must be greater than zero. Accepted log levels are `DEBUG`, `INFO`,
+loading. Pool, queue, active-sequence, preprocessing, timeout, bind, and log settings
+are configurable. Numeric capacity settings must be greater than zero. Accepted log
+levels are `DEBUG`, `INFO`,
 `WARNING`, `ERROR`, and `CRITICAL`.
 
-The current `PagedCoreConfig` does not yet expose `max_request_body_bytes`, `shutdown_timeout_seconds`, `max_preprocessing_requests`, or `stream_write_timeout_seconds`. Add and validate them with service implementation, using the defaults above; planned environment names are respectively `PAGEDCORE_MAX_REQUEST_BODY_BYTES`, `PAGEDCORE_SHUTDOWN_TIMEOUT_SECONDS`, `PAGEDCORE_MAX_PREPROCESSING_REQUESTS`, and `PAGEDCORE_STREAM_WRITE_TIMEOUT_SECONDS`. Keep the body limit fixed at `262144` for the MVP. Preprocessing capacity is a positive integer excluding booleans; shutdown/write durations must be finite and positive. Freeze all resolved limits for benchmarks. Their absence today is not evidence that the future service bounds are implemented.
+Preprocessing capacity is a positive integer excluding booleans. Shutdown and
+write durations must be finite and positive. Freeze all resolved limits for
+benchmarks.
 
 ## Numerical parity thresholds
 
