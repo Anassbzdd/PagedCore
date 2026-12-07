@@ -305,8 +305,10 @@ class PendingRequests:
         """Return false if closed, full, or cancelled before insertion."""
         return self.try_enqueue_with_error(request) is None
 
-    def try_enqueue_with_error(self, request: GenerationRequest) -> ErrorCode | None:
-        """Insert atomically and return the reason for any rejection."""
+    def try_enqueue_with_error(
+        self, request: GenerationRequest, *, enqueue: bool = True
+    ) -> ErrorCode | None:
+        """Check admission under the queue lock, optionally inserting the request."""
         with self._lock:
             if not self._accepting:
                 return ErrorCode.MODEL_UNAVAILABLE
@@ -314,6 +316,8 @@ class PendingRequests:
                 raise ValueError("Request is already pending")
             if len(self._requests) == self._limit:
                 return ErrorCode.PENDING_QUEUE_FULL
+            if not enqueue:
+                return request.cancellation_reason
             cancellation = request._mark_pending(self._work_ready, self._measurements)
             if cancellation is not None:
                 return cancellation

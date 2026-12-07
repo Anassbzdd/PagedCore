@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 7, 2026. **The next gate is P7.3, stable HTTP response codes.**
+Updated December 7, 2026. **The next gate is P7.4, SSE framing and completion order.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -22,7 +22,8 @@ reported score differences.
 | Worker instrumentation | December 5 [CPU evidence](../results/validation/2026-12-05-p6.9-cpu.json) on the working tree based on `df0fc38` verifies lifecycle timestamps, latency summaries, outcome counts, and ownership through cleanup. The focused suite passed 171 tests and the routine non-GPU suite passed 891. Ruff and strict mypy passed. Worker timing has no T4 validation. |
 | Cooperative worker stop | December 6 [CPU worker and request tests](../tests/unit/test_worker.py) cover idle wakeup, stop during prefill/decode, reservation rollback, and zero ownership after join. All 61 passed on the P7.1 working tree after restoring queue methods dropped in `e79d88f`. |
 | App lifespan and shutdown | December 6 [CPU lifespan tests](../tests/service/test_lifespan.py) on the working tree based on `e79d88f` verify initialization-gated readiness, queued and active cancellation with zero ownership after join, and a separate stuck-process test. The stuck service reports failed graceful shutdown after ten seconds and retains live ownership until the parent terminates it. The routine non-GPU suite passed 899 tests. T4 service startup and shutdown remain open. |
-| Bounded preprocessing | December 7 [CPU service tests](../tests/service/test_preprocessing.py) verify streamed body limits, strict fields, context and KV checks, pending rejection, and slot retention until cancelled tokenization exits. The routine non-GPU suite passed 941 tests. HTTP error handling and SSE integration remain open. |
+| Bounded preprocessing | December 7 [CPU service tests](../tests/service/test_preprocessing.py) verify streamed body limits, strict fields, context and KV checks, pending rejection, and slot retention until cancelled tokenization exits. The P7.2 non-GPU suite passed 941 tests. |
+| Pre-stream HTTP errors | December 7 [CPU HTTP tests](../tests/service/test_preprocessing.py) verify all seven rejection codes, their HTTP statuses and JSON envelopes. The routine non-GPU suite passed 949 tests. Requests that pass validation return `501` without enqueueing until SSE delivery is available. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -53,8 +54,8 @@ for the exact replay notebook and the command to package changed source.
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
 - **P6.8** has CPU failure-injection coverage. Real T4 device-failure validation
   remains open.
-- **P7.3** will map pre-stream rejections to the documented HTTP responses.
-  SSE, independent model coverage, held-out quality, benchmarks and release remain open.
+- **P7.4** will connect successful admission to SSE token delivery and completion.
+  Independent model coverage, held-out quality, benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 

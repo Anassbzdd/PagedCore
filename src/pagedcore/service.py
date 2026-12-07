@@ -14,6 +14,7 @@ from time import monotonic_ns
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from transformers import AutoTokenizer
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
@@ -25,6 +26,15 @@ from pagedcore.weights import load_weights
 from pagedcore.worker import PagedTokenModel, WorkerIteration, WorkerTerminationRequired
 
 _LOG = logging.getLogger(__name__)
+_PRE_STREAM_ERRORS = {
+    ErrorCode.INVALID_REQUEST: (400, "Request validation failed."),
+    ErrorCode.REQUEST_BODY_TOO_LARGE: (413, "Request body is too large."),
+    ErrorCode.CONTEXT_LIMIT_EXCEEDED: (413, "Request exceeds the model context limit."),
+    ErrorCode.KV_CAPACITY_EXCEEDED: (422, "Request exceeds total KV pool capacity."),
+    ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED: (429, "Preprocessing capacity is exhausted."),
+    ErrorCode.PENDING_QUEUE_FULL: (429, "The pending request queue is full."),
+    ErrorCode.MODEL_UNAVAILABLE: (503, "The model is unavailable."),
+}
 
 
 class PreprocessingError(ValueError):
@@ -99,8 +109,8 @@ def _tokenize_prompt(tokenizer: PreTrainedTokenizerBase, prompt: str) -> tuple[i
     return tuple(tokenizer.encode(prompt, add_special_tokens=True, truncation=False))
 
 
-async def prepare_generation(request: Request) -> GenerationRequest:
-    """Validate and enqueue a request before the caller starts a response stream."""
+async def prepare_generation(request: Request, *, enqueue: bool = True) -> GenerationRequest:
+    """Validate a request and, when streaming is available, enqueue it."""
     arrival = MonotonicTimestamp(monotonic_ns())
     runtime: _Runtime | None = request.app.state.runtime
     if runtime is None or not runtime.worker.is_ready:
@@ -133,7 +143,7 @@ async def prepare_generation(request: Request) -> GenerationRequest:
             raise PreprocessingError(ErrorCode.KV_CAPACITY_EXCEEDED)
 
         generation = GenerationRequest(inputs, config)
-        rejection = runtime.pending.try_enqueue_with_error(generation)
+        rejection = runtime.pending.try_enqueue_with_error(generation, enqueue=enqueue)
         if rejection is not None:
             raise PreprocessingError(rejection)
         return generation
@@ -234,6 +244,19 @@ def create_app() -> FastAPI:
 
     app = FastAPI(lifespan=lifespan)
     app.state.runtime = None
+
+    @app.post("/v1/generate")
+    async def generate(request: Request) -> Response:
+        try:
+            # Requests can be validated before token delivery is available.
+            await prepare_generation(request, enqueue=False)
+        except PreprocessingError as error:
+            status, message = _PRE_STREAM_ERRORS[error.code]
+            return JSONResponse(
+                status_code=status,
+                content={"error": {"code": error.code.value, "message": message}},
+            )
+        return Response(status_code=501)
 
     @app.get("/readyz")
     async def ready() -> Response:

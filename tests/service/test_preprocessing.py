@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import Request
+from httpx import ASGITransport, AsyncClient
 from starlette.requests import ClientDisconnect
 
 from pagedcore import service
@@ -47,6 +48,68 @@ async def rejects(request, code):
     with pytest.raises(service.PreprocessingError) as rejected:
         await service.prepare_generation(request)
     assert rejected.value.code is code
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (400, ErrorCode.INVALID_REQUEST),
+        (413, ErrorCode.REQUEST_BODY_TOO_LARGE),
+        (413, ErrorCode.CONTEXT_LIMIT_EXCEEDED),
+        (422, ErrorCode.KV_CAPACITY_EXCEEDED),
+        (429, ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED),
+        (429, ErrorCode.PENDING_QUEUE_FULL),
+        (503, ErrorCode.MODEL_UNAVAILABLE),
+    ],
+)
+async def test_generate_returns_json_rejections_before_streaming(runtime, status, code):
+    app = service.create_app()
+    app.state.runtime = runtime
+    body = b'{"prompt":"private prompt","max_new_tokens":2}'
+    pending_before = 0
+    if code is ErrorCode.INVALID_REQUEST:
+        body = b'{"prompt":"private prompt",'
+    elif code is ErrorCode.REQUEST_BODY_TOO_LARGE:
+        body = body.ljust(runtime.config.max_request_body_bytes + 1)
+    elif code is ErrorCode.CONTEXT_LIMIT_EXCEEDED:
+        runtime.tokenizer.encode.return_value = [1] * 2047
+        runtime.total_kv_blocks = 1
+    elif code is ErrorCode.KV_CAPACITY_EXCEEDED:
+        runtime.tokenizer.encode.return_value = [1] * 16
+        runtime.total_kv_blocks = 1
+    elif code is ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED:
+        runtime.preprocessing_in_use = runtime.config.max_preprocessing_requests
+        body = b"private malformed JSON"
+    elif code is ErrorCode.PENDING_QUEUE_FULL:
+        await service.prepare_generation(incoming(runtime, body))
+        pending_before = 1
+    elif code is ErrorCode.MODEL_UNAVAILABLE:
+        runtime.worker.is_ready = False
+        runtime.preprocessing_in_use = runtime.config.max_preprocessing_requests
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/generate", content=body, headers={"content-type": "application/json"}
+        )
+
+    assert response.status_code == status
+    assert response.headers["content-type"] == "application/json"
+    payload = response.json()
+    assert set(payload) == {"error"}
+    assert payload["error"] == {"code": code.value, "message": payload["error"]["message"]}
+    assert isinstance(payload["error"]["message"], str) and payload["error"]["message"]
+    assert "private" not in response.text
+    assert len(runtime.pending) == pending_before
+
+
+async def test_generate_does_not_enqueue_without_token_delivery(runtime):
+    app = service.create_app()
+    app.state.runtime = runtime
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/v1/generate", json={"prompt": "x", "max_new_tokens": 2})
+
+    assert response.status_code == 501
+    assert len(runtime.pending) == runtime.preprocessing_in_use == 0
 
 
 @pytest.mark.parametrize(
