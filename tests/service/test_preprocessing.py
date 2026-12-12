@@ -125,7 +125,17 @@ async def test_generate_returns_json_rejections_before_streaming(runtime, status
     ],
 )
 async def test_strict_json_fields(runtime, body):
-    await rejects(incoming(runtime, body), ErrorCode.INVALID_REQUEST)
+    app = service.create_app()
+    app.state.runtime = runtime
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/generate", content=body, headers={"content-type": "application/json"}
+        )
+    assert response.status_code == 400
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {
+        "error": {"code": "invalid_request", "message": "Request validation failed."}
+    }
     runtime.tokenizer.encode.assert_not_called()
     assert runtime.preprocessing_in_use == len(runtime.pending) == 0
 

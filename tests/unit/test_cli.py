@@ -1,15 +1,160 @@
 import hashlib
 import json
+import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from pagedcore import cli
+from pagedcore import cli, service
 from pagedcore.config import PagedCoreConfig
 
 pytestmark = pytest.mark.unit
+
+
+def test_serve_uses_local_defaults_and_prints_settings_before_launch(monkeypatch, capsys) -> None:
+    for name in os.environ:
+        if name.startswith("PAGEDCORE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("HF_TOKEN", "startup-secret-sentinel")
+    app = object()
+    monkeypatch.setattr(service, "create_app", lambda config: app)
+
+    def run(application, **options):
+        assert application is app
+        assert options == {
+            "host": "localhost",
+            "port": 8000,
+            "log_level": "info",
+            "workers": 1,
+            "lifespan": "on",
+            "access_log": False,
+        }
+        output = capsys.readouterr().out
+        assert json.loads(output) == {**cli._resolved_settings(PagedCoreConfig()), "port": 8000}
+        assert "startup-secret-sentinel" not in output
+
+    monkeypatch.setattr("uvicorn.run", run)
+    assert cli.main(["serve"]) == 0
+
+
+def test_serve_resolves_flags_over_the_environment(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("PAGEDCORE_KV_POOL_MIB", "invalid-unless-overridden")
+    monkeypatch.setenv("PAGEDCORE_MAX_PENDING_REQUESTS", "12")
+    configs = []
+    monkeypatch.setattr(service, "create_app", configs.append)
+    monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: None)
+
+    assert (
+        cli.main(
+            [
+                "serve",
+                "--host",
+                "::1",
+                "--port",
+                "8081",
+                "--kv-pool-mib",
+                "7168",
+                "--log-level",
+                "debug",
+            ]
+        )
+        == 0
+    )
+
+    assert len(configs) == 1
+    assert configs[0].kv_pool_mib == 7168
+    assert configs[0].max_pending_requests == 12
+    assert os.environ["PAGEDCORE_KV_POOL_MIB"] == "invalid-unless-overridden"
+    assert json.loads(capsys.readouterr().out) == {
+        **cli._resolved_settings(configs[0]),
+        "port": 8081,
+    }
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "error"),
+    [
+        ("--port", "0", "port must be between 1 and 65535"),
+        ("--port", "65536", "port must be between 1 and 65535"),
+        (
+            "--host",
+            "https://user:secret@localhost",
+            "bind_address must be a hostname or IP address",
+        ),
+        ("--max-active-sequences", "-1", "max_active_sequences must be greater than zero"),
+        (
+            "--stream-write-timeout-seconds",
+            "nan",
+            "stream_write_timeout_seconds must be a finite positive number",
+        ),
+    ],
+)
+def test_serve_rejects_invalid_settings_before_launch(
+    monkeypatch, capsys, flag, value, error
+) -> None:
+    monkeypatch.setattr(service, "create_app", lambda _: pytest.fail("app constructed"))
+
+    assert cli.main(["serve", flag, value]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err) == {"status": "failed", "error": error}
+
+
+def test_serve_exits_nonzero_when_model_initialization_fails() -> None:
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from pagedcore import cli, service\n"
+            "def fail(*args, **kwargs):\n"
+            "    raise RuntimeError('model initialization failed')\n"
+            "service.AutoTokenizer.from_pretrained = fail\n"
+            "raise SystemExit(cli.main(['serve']))\n",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert process.returncode != 0
+    assert json.loads(process.stdout)["bind_address"] == "localhost"
+    assert "model initialization failed" in process.stderr
+
+
+def test_serve_exits_nonzero_when_port_is_already_in_use() -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        process = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys\n"
+                "from fastapi import FastAPI\n"
+                "from pagedcore import cli, service\n"
+                "service.create_app = lambda config: FastAPI()\n"
+                "raise SystemExit(cli.main(sys.argv[1:]))\n",
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    assert process.returncode != 0
+    assert json.loads(process.stdout)["port"] == port
+    assert "address already in use" in process.stderr.lower() or "10048" in process.stderr
 
 
 def test_collect_environment_diagnostics_reports_safe_resolved_values(monkeypatch) -> None:

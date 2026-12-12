@@ -232,7 +232,7 @@ HTTP / SSE
 
 FastAPI handles HTTP connections, streaming, and request validation. A separate thread runs the GPU model and owns scheduler/KV mutations. Body reading and validation hold one of four preprocessing slots; acquire without waiting and reject overflow before accumulating a body. Enforce body size during reads. Tokenization runs outside the event loop in a bounded executor, with at most one submitted job per occupied preprocessing slot. Cancellation cannot release a slot while its tokenizer job is still running. Pending insertion is nonblocking; a cancelled preprocessing job cannot later enqueue a request.
 
-Start the lifespan with `uvicorn pagedcore.service:create_app --factory --lifespan on --host localhost --workers 1`. The model thread loads the pinned tokenizer and owned weights, allocates the KV pool after weight loading, and constructs the allocator on the thread that will use it. The app publishes the initialized runtime in one assignment. Readiness then follows the same locked flag that controls worker admission.
+Start the server with `pagedcore serve`. It passes the same validated configuration it prints to the app factory and runs Uvicorn with one server process and lifespan enabled. The model thread loads the pinned tokenizer and owned weights, allocates the KV pool after weight loading, and constructs the allocator on the thread that will use it. The app publishes the initialized runtime in one assignment. Readiness then follows the same locked flag that controls worker admission.
 
 When a new request arrives, the HTTP handler tries to add it to the pending FIFO queue, whose default bound is 64 requests. This operation is atomic, so the server can safely reject the request if the queue is already full.
 

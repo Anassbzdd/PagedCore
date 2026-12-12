@@ -58,6 +58,19 @@ one CUDA-visible T4 and does not compare against an external model. Retain actua
 setup/commands and reports under the [evidence contract](docs/VALIDATION_PLAN.md#evidence-attribution).
 The `pagedcore verify` and `pagedcore oracle` commands are optional HF diagnostics.
 
+## Run the local service
+
+With the CUDA environment installed on the target T4, run:
+
+```bash
+uv run --no-sync pagedcore serve
+```
+
+The server binds to `localhost:8000` by default and prints its resolved settings as
+JSON before startup. Run `pagedcore serve --help` for listener, logging, capacity,
+and timeout options. Flags override matching [environment settings](docs/CONSTANTS.md#configuration-loading).
+Startup failures exit with a nonzero status.
+
 ## Reproduce T4 paging accuracy
 
 The [corrected v3 notebook](notebooks/paged_decode_v3_fixture_fix.ipynb) embeds

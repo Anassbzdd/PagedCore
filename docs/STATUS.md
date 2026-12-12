@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 8, 2026. **The next implementation gate is P7.6, operational endpoints.**
+Updated December 12, 2026. **The next implementation gate is P8.1, structured logs.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -25,7 +25,10 @@ reported score differences.
 | Bounded preprocessing | December 7 [CPU service tests](../tests/service/test_preprocessing.py) verify streamed body limits, strict fields, context and KV checks, pending rejection, and slot retention until cancelled tokenization exits. The P7.2 non-GPU suite passed 941 tests. |
 | Pre-stream HTTP errors | December 7 [CPU HTTP tests](../tests/service/test_preprocessing.py) verify all seven rejection codes, their HTTP statuses and JSON envelopes. The P7.3 non-GPU suite passed 949 tests. |
 | SSE framing and completion | December 7 [CPU HTTP tests](../tests/service/test_lifespan.py) cover indexed token frames, empty deltas, byte fallback, the final text flush, zero-token EOS, and failure or cancellation without a successful `done` event. The routine non-GPU suite passed 954 tests. |
-| Disconnect and transport supervision | December 8 [CPU ASGI tests](../tests/service/test_lifespan.py) exercise blocked writes, disconnects, mailbox overflow, worker failure, and deadlines before and after generation completes. They verify successful token draining, separate transport outcomes, and exactly one worker release. The non-GPU suite passed 961 tests. Live-server and T4 transport validation remain open. |
+| Disconnect and transport supervision | December 8 [CPU ASGI tests](../tests/service/test_lifespan.py) exercise blocked writes, disconnects, mailbox overflow, worker failure, and deadlines before and after generation completes. They verify successful token draining, separate transport outcomes, and exactly one worker release. The non-GPU suite passed 961 tests. |
+| Operational endpoints | December 12 [CPU ASGI tests](../tests/service/test_lifespan.py) on the working tree based on `7c364fe` cover process liveness, admission-based readiness, aggregate counters, and KV gauges during generation and after cleanup. All 50 service tests and 962 routine CPU tests passed. |
+| Service integration | December 12 [CPU service tests](../tests/service/) on the working tree based on `7c364fe` passed all 56 cases. They verify HTTP ingress and SSE contracts, the 32-active and 64-pending defaults under concurrent generation, disconnects during pending/prefill/decode, healthy-client progress during a blocked send, readiness loss after an unsafe worker failure, and separate cooperative and stuck-worker shutdown paths. The Uvicorn loopback test verifies incremental SSE and TCP disconnect handling with a fake model. The routine CPU suite passed 968 tests. T4 service validation remains open. |
+| Server CLI | December 12 [CPU CLI tests](../tests/unit/test_cli.py) verify the localhost default, flag precedence, safe startup JSON, validation, and nonzero exit on lifespan and socket bind failures. The [CPU report](../results/validation/2026-12-12-p7.8-cpu.json) records source attribution, test results and the installed-wheel help smoke. T4 service startup remains open. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -56,8 +59,7 @@ for the exact replay notebook and the command to package changed source.
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
 - **P6.8** has CPU failure-injection coverage. Real T4 device-failure validation
   remains open.
-- **P7.6** will complete the operational endpoints. Broader HTTP and live-server
-  integration tests remain part of P7.7.
+- **P8.1** will add structured, content-free request lifecycle logs.
   Independent model coverage, held-out quality, benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)

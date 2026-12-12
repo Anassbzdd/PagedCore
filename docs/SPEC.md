@@ -112,11 +112,13 @@ Codes are stable; messages must not echo request content or credentials. After s
 
 ### Operational endpoints
 
-- `GET /healthz`: process is alive.
+- `GET /healthz`: return `200` when the process can answer HTTP, independently of model readiness.
 
 - `GET /readyz`: return `200` when the model, tokenizer, and KV pool are initialized and the worker is accepting requests. Return `503` otherwise.
 
 - `GET /metrics`: Return local server statistics as JSON. Do not include prompt text or generated text. Track totals such as accepted, completed, failed, rejected, cancelled, and emitted tokens. Also report current values such as waiting requests, active sequences, KV-cache blocks in use or reserved, and cached token slots.
+
+Metrics report generation outcomes and tokens published into the worker mailbox. Rejections count generation requests that receive a pre-stream error response. Pending depth is live, while active sequences and KV gauges reflect the last completed worker iteration. The response includes aggregate latency summaries and counts grouped by stable generation outcome and reason. Without an initialized runtime, worker counts and gauges are zero and latency percentiles are `null`.
 
 Bind the server to `localhost` by default, so only the same computer can access it. For the MVP, do not add user authentication, public internet access, or isolation between multiple users.
 

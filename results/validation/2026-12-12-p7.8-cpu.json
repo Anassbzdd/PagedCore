@@ -1,0 +1,119 @@
+{
+  "gate": "P7.8",
+  "scope": "CPU CLI validation and Uvicorn startup failure checks",
+  "captured_at_utc": "2026-12-12T18:56:14.071727+00:00",
+  "source": {
+    "base_git_revision": "7c364fe85bfc72a479f716058256e4192e404b50",
+    "dirty": true,
+    "changed_source_sha256_lf": {
+      "src/pagedcore/cli.py": "2dc82f33b38a66f7898e6d5fc7e62e31fdaeb96afbbb667e8220a72d6e129e2e",
+      "src/pagedcore/config.py": "011eec9ea0759dacb4343613884587fca7ffd9de65c77db347a433277fe8cb06",
+      "src/pagedcore/service.py": "ea4ad6b5940352d5d47e0340d72faa77126d599f1523871c0ac69dca907e6364",
+      "tests/service/test_lifespan.py": "805869ab736e291da1513b2dfa9c488dcb23f997b7953f9c31c86bff0abace86",
+      "tests/service/test_preprocessing.py": "9f8d015b83dbcae406ea217f73e79a9bb333813a88aea2dcd922a25961145370",
+      "tests/unit/test_cli.py": "5cb34cb8b3fe72730526092408a1eca0a03693be1581228ea9f5d8587638f12d"
+    },
+    "uv_lock_sha256": "46700b60b0a8d492fc673aec8a0e12c27ae43124dd8e194f8c754dbd6ca7ea48"
+  },
+  "environment": {
+    "setup": "Existing local CPU virtual environment. A separate empty virtual environment was created for the installed wheel help smoke.",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 186 Stepping 3, GenuineIntel",
+    "python": "3.11.15",
+    "versions": {
+      "fastapi": "0.141.1",
+      "uvicorn": "0.54.0",
+      "httpx": "0.28.1",
+      "pytest": "9.1.1",
+      "pytest-asyncio": "1.4.0",
+      "hypothesis": "6.168.3",
+      "ruff": "0.16.9",
+      "mypy": "2.3.1",
+      "build": "1.6.1",
+      "torch": "2.7.1+cpu",
+      "transformers": "4.52.4",
+      "pagedcore": "0.1.0"
+    },
+    "cuda_available": false,
+    "test_seed": null
+  },
+  "default_configuration": {
+    "model_id": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+    "model_revision": "af8e934848d8dd00074cc2cd8a40a9b05c3b011e",
+    "context_limit": 2048,
+    "min_new_tokens": 1,
+    "default_max_new_tokens": 128,
+    "max_new_tokens": 256,
+    "block_tokens": 16,
+    "kv_pool_mib": 8192,
+    "workspace_margin_mib": 1536,
+    "max_pending_requests": 64,
+    "max_active_sequences": 32,
+    "token_queue_size": 32,
+    "bind_address": "localhost",
+    "log_level": "INFO",
+    "max_request_body_bytes": 262144,
+    "max_preprocessing_requests": 4,
+    "stream_write_timeout_seconds": 10.0,
+    "shutdown_timeout_seconds": 10.0,
+    "port": 8000
+  },
+  "checks": [
+    {
+      "command": ".venv/Scripts/python -m ruff check .",
+      "exit_code": 0
+    },
+    {
+      "command": ".venv/Scripts/python -m ruff format --check .",
+      "exit_code": 0
+    },
+    {
+      "command": ".venv/Scripts/python -m mypy --strict src/pagedcore",
+      "exit_code": 0
+    },
+    {
+      "command": ".venv/Scripts/python -m build --no-isolation --outdir <scratch>/packaging",
+      "exit_code": 0
+    },
+    {
+      "command": "uv pip install --python <scratch>/wheel-smoke/Scripts/python.exe --no-deps <scratch>/packaging/pagedcore-0.1.0-py3-none-any.whl",
+      "exit_code": 0
+    },
+    {
+      "command": "<scratch>/wheel-smoke/Scripts/pagedcore.exe serve --help",
+      "exit_code": 0
+    },
+    {
+      "command": ".venv/Scripts/pagedcore serve --port 65536",
+      "exit_code": 1,
+      "expected_exit_code": 1
+    },
+    {
+      "command": ".venv/Scripts/python -m pytest tests/unit/test_cli.py tests/unit/test_config.py tests/service -q",
+      "exit_code": 0,
+      "collected": 126,
+      "selected": 126,
+      "executed": 126,
+      "passed": 126,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 53.82
+    },
+    {
+      "command": ".venv/Scripts/python -m pytest -m 'not gpu and not benchmark' -q",
+      "exit_code": 0,
+      "collected": 1044,
+      "selected": 977,
+      "executed": 977,
+      "passed": 977,
+      "failed": 0,
+      "skipped": 0,
+      "deselected": 67,
+      "seconds": 229.46
+    }
+  ],
+  "limitations": [
+    "The CLI startup tests simulate model initialization failure and test a real bind failure with a CPU-only FastAPI app.",
+    "Successful startup with the pinned weights, CUDA and T4 service behavior were not exercised."
+  ]
+}

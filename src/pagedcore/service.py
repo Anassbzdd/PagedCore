@@ -6,10 +6,11 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from threading import TIMEOUT_MAX, Thread
 from time import monotonic_ns
 from uuid import uuid4
@@ -24,6 +25,7 @@ from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 from pagedcore.config import PagedCoreConfig, load_config
 from pagedcore.engine_types import (
     CancellationReason,
+    CapacityCounts,
     EngineError,
     ErrorCode,
     GenerationCancelled,
@@ -32,9 +34,11 @@ from pagedcore.engine_types import (
     GenerationTerminal,
     MonotonicTimestamp,
     RequestId,
+    RequestState,
     TransportStatus,
 )
 from pagedcore.kv_cache import KVAllocator, allocate_kv_pool
+from pagedcore.measurements import WorkerMeasurements
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
 from pagedcore.weights import load_weights
 from pagedcore.worker import PagedTokenModel, WorkerIteration, WorkerTerminationRequired
@@ -43,6 +47,7 @@ _LOG = logging.getLogger(__name__)
 _BYTE_FALLBACK = re.compile(r"<0x[0-9A-Fa-f]{2}>")
 _WRITE_DEADLINE = EngineError(ErrorCode.SLOW_CONSUMER, "Stream write deadline exceeded.")
 _MAILBOX_FULL = EngineError(ErrorCode.SLOW_CONSUMER, "Stream token mailbox is full.")
+_EMPTY_METRICS = WorkerMeasurements().snapshot(0, CapacityCounts(0, 0, 0, 0, 0, 0))
 _PRE_STREAM_ERRORS = {
     ErrorCode.INVALID_REQUEST: (400, "Request validation failed."),
     ErrorCode.REQUEST_BODY_TOO_LARGE: (413, "Request body is too large."),
@@ -405,20 +410,21 @@ def _run_worker(
         _LOG.critical("%s", error)
 
 
-def create_app() -> FastAPI:
+def create_app(config: PagedCoreConfig | None = None) -> FastAPI:
     running = False
+    rejected_requests = 0
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         nonlocal running
         if running:
             raise RuntimeError("The app already owns a model worker")
-        config = load_config()
-        pending = PendingRequests(config)
+        settings = load_config() if config is None else config
+        pending = PendingRequests(settings)
         initialized: Future[_Runtime] = Future()
         thread = Thread(
             target=_run_worker,
-            args=(config, pending, initialized),
+            args=(settings, pending, initialized),
             name="pagedcore-model",
             daemon=False,
         )
@@ -440,10 +446,10 @@ def create_app() -> FastAPI:
             runtime.worker.request_stop()
             runtime.tokenizer_executor.shutdown(wait=False, cancel_futures=True)
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + config.shutdown_timeout_seconds
+            deadline = loop.time() + settings.shutdown_timeout_seconds
             try:
                 await asyncio.to_thread(
-                    runtime.worker.stop, timeout=min(config.shutdown_timeout_seconds, TIMEOUT_MAX)
+                    runtime.worker.stop, timeout=min(settings.shutdown_timeout_seconds, TIMEOUT_MAX)
                 )
                 if runtime.tokenizer_jobs:
                     _, unfinished = await asyncio.wait(
@@ -466,10 +472,12 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/generate")
     async def generate(request: Request) -> Response:
+        nonlocal rejected_requests
         try:
             generation = await prepare_generation(request)
         except PreprocessingError as error:
             status, message = _PRE_STREAM_ERRORS[error.code]
+            rejected_requests += 1
             return JSONResponse(
                 status_code=status,
                 content={"error": {"code": error.code.value, "message": message}},
@@ -479,9 +487,71 @@ def create_app() -> FastAPI:
             generation, runtime.tokenizer, runtime.config.stream_write_timeout_seconds
         )
 
+    @app.get("/healthz")
+    async def health() -> Response:
+        return Response(status_code=200)
+
     @app.get("/readyz")
     async def ready() -> Response:
         runtime: _Runtime | None = app.state.runtime
         return Response(status_code=200 if runtime is not None and runtime.worker.is_ready else 503)
+
+    @app.get("/metrics")
+    async def metrics() -> JSONResponse:
+        runtime: _Runtime | None = app.state.runtime
+        snapshot = _EMPTY_METRICS if runtime is None else runtime.worker.metrics_snapshot()
+        block_tokens = 0 if runtime is None else runtime.config.block_tokens
+        capacity = snapshot.capacity
+        totals: Counter[RequestState] = Counter()
+        outcomes = []
+        for state, reason, count in snapshot.outcomes:
+            totals[state] += count
+            outcomes.append({"state": state.value, "reason": reason.value, "count": count})
+
+        total_slots = capacity.total_blocks * block_tokens
+        occupied_slots = capacity.owned_blocks * block_tokens
+        return JSONResponse(
+            {
+                "accepted_requests": snapshot.accepted_requests,
+                "completed_requests": totals[RequestState.COMPLETED],
+                "failed_requests": totals[RequestState.FAILED],
+                "rejected_requests": rejected_requests,
+                "cancelled_requests": totals[RequestState.CANCELLED],
+                "emitted_tokens": snapshot.published_tokens,
+                "pending_requests": snapshot.pending_requests,
+                "active_sequences": capacity.active_slots,
+                "kv_cache": {
+                    "total_blocks": capacity.total_blocks,
+                    "occupied_blocks": capacity.owned_blocks,
+                    "reserved_blocks": capacity.reserved_blocks,
+                    "live_cached_token_slots": capacity.live_cached_token_slots,
+                    "block_occupancy": capacity.owned_blocks / capacity.total_blocks
+                    if capacity.total_blocks
+                    else 0.0,
+                    "reservation_ratio": capacity.reserved_blocks / capacity.total_blocks
+                    if capacity.total_blocks
+                    else 0.0,
+                    "slot_fill": capacity.live_cached_token_slots / occupied_slots
+                    if occupied_slots
+                    else 0.0,
+                    "effective_pool_fill": capacity.live_cached_token_slots / total_slots
+                    if total_slots
+                    else 0.0,
+                },
+                "outcomes": outcomes,
+                "latency": {
+                    name: {
+                        **asdict(summary),
+                        "mean_ns": summary.total_ns / summary.count if summary.count else None,
+                    }
+                    for name, summary in (
+                        ("ttft", snapshot.ttft),
+                        ("itl", snapshot.itl),
+                        ("tpot", snapshot.tpot),
+                        ("generation", snapshot.generation),
+                    )
+                },
+            }
+        )
 
     return app

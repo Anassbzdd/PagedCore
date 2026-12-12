@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from ipaddress import IPv6Address
 from math import isfinite
 
 MODEL_ID = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
@@ -103,10 +105,19 @@ class PagedCoreConfig:
 
         if not isinstance(self.bind_address, str):
             raise ConfigurationError("bind_address must be a string")
-        if not self.bind_address or self.bind_address != self.bind_address.strip():
-            raise ConfigurationError(
-                "bind_address must be a non-empty value without whitespace padding"
-            )
+        if ":" in self.bind_address:
+            try:
+                IPv6Address(self.bind_address)
+            except ValueError as error:
+                raise ConfigurationError("bind_address must be a hostname or IP address") from error
+            if "%" in self.bind_address:
+                raise ConfigurationError("bind_address must be an unscoped IPv6 address")
+        elif len(self.bind_address.rstrip(".")) > 253 or not re.fullmatch(
+            r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+            r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.?",
+            self.bind_address,
+        ):
+            raise ConfigurationError("bind_address must be a hostname or IP address")
         if not isinstance(self.log_level, LogLevel):
             raise ConfigurationError("log_level must be a supported LogLevel")
 

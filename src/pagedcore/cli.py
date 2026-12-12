@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -214,6 +215,23 @@ def _build_parser() -> argparse.ArgumentParser:
     oracle.add_argument("--case", default="boundary_15")
     oracle.add_argument("--output", type=Path, default=Path("results/local/reference.pt"))
     oracle.add_argument("--compare", type=Path, help="compare against a saved reference")
+    serve = commands.add_parser(
+        "serve", help="start the FastAPI inference server", argument_default=argparse.SUPPRESS
+    )
+    serve.add_argument("--host", dest="bind_address", help="bind address (default: localhost)")
+    serve.add_argument("--port", type=int, default=8000, help="TCP port (default: 8000)")
+    serve.add_argument("--log-level", help="server log level (default: INFO)")
+    for option, help_text in (
+        ("kv-pool-mib", "KV pool size in MiB"),
+        ("workspace-margin-mib", "GPU workspace margin in MiB"),
+        ("max-pending-requests", "pending request limit"),
+        ("max-active-sequences", "active sequence limit"),
+        ("token-queue-size", "per-request token queue size"),
+        ("max-preprocessing-requests", "concurrent preprocessing limit"),
+        ("stream-write-timeout-seconds", "deadline for each stream write"),
+        ("shutdown-timeout-seconds", "cooperative worker shutdown timeout"),
+    ):
+        serve.add_argument(f"--{option}", help=help_text)
     return parser
 
 
@@ -221,6 +239,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     actual_arguments = list(sys.argv[1:] if argv is None else argv)
     arguments = _build_parser().parse_args(actual_arguments)
     try:
+        if arguments.command == "serve":
+            if not 1 <= arguments.port <= 65535:
+                raise ConfigurationError("port must be between 1 and 65535")
+            overrides = {
+                f"PAGEDCORE_{name.upper()}": value
+                for name, value in vars(arguments).items()
+                if name not in {"command", "port"}
+            }
+            config = load_config({**os.environ, **overrides})
+
+            import uvicorn
+
+            from pagedcore.service import create_app
+
+            print(
+                json.dumps({**_resolved_settings(config), "port": arguments.port}, sort_keys=True),
+                flush=True,
+            )
+            uvicorn.run(
+                create_app(config),
+                host=config.bind_address,
+                port=arguments.port,
+                log_level=config.log_level.value.lower(),
+                lifespan="on",
+                workers=1,
+                access_log=False,
+            )
+            return 0
         if arguments.command == "env":
             print(json.dumps(collect_environment_diagnostics(), indent=2, sort_keys=True))
             return 0

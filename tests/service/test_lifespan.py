@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import multiprocessing
+import socket
 from contextlib import contextmanager
 from threading import Event, current_thread
 from time import monotonic, monotonic_ns
@@ -9,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import torch
+import uvicorn
 from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 from tokenizers import Tokenizer, decoders, models
@@ -23,9 +25,10 @@ from pagedcore.engine_types import (
     GenerationFailed,
     MonotonicTimestamp,
     RequestId,
+    RequestState,
     TransportStatus,
 )
-from pagedcore.kv_cache import KVAllocator
+from pagedcore.kv_cache import KVAllocator, KVStateError
 from pagedcore.requests import GenerationRequest, RequestInput
 from pagedcore.worker import WorkerTerminationRequired
 
@@ -47,10 +50,10 @@ class BlockingModel:
 
 
 @contextmanager
-def fake_runtime(model):
+def fake_runtime(model, *, pool_blocks=2):
     tokenizer = Mock()
     weights = Mock()
-    pool = torch.empty((22, 2, 2, 16, 4, 64), dtype=torch.float16)
+    pool = torch.empty((22, 2, pool_blocks, 16, 4, 64), dtype=torch.float16)
     with (
         patch.object(
             service.AutoTokenizer, "from_pretrained", return_value=tokenizer
@@ -108,6 +111,30 @@ def parse_sse(response):
         frames.append((event.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
     assert len({payload["request_id"] for _, payload in frames}) == bool(frames)
     return frames
+
+
+async def post_generation(app, receive, send):
+    await app(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "method": "POST",
+            "path": "/v1/generate",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        },
+        receive,
+        send,
+    )
+
+
+async def wait_for_capacity(client, *, active, pending):
+    async with asyncio.timeout(5):
+        while True:
+            metrics = (await client.get("/metrics")).json()
+            if (metrics["active_sequences"], metrics["pending_requests"]) == (active, pending):
+                return metrics
+            await asyncio.sleep(0.001)
 
 
 @pytest.mark.asyncio
@@ -185,7 +212,14 @@ async def test_generation_failure_or_cancellation_never_sends_done(streaming_tok
                 client.post("/v1/generate", json={"prompt": "prompt", "max_new_tokens": 1}),
                 timeout=5,
             )
+            metrics_response = await client.get("/metrics")
     assert response.status_code == 200
+    metrics = metrics_response.json()
+    assert metrics["accepted_requests"] == 1
+    assert metrics["completed_requests"] == metrics["emitted_tokens"] == 0
+    assert metrics["failed_requests"] == int(not cancelled)
+    assert metrics["cancelled_requests"] == int(cancelled)
+    assert "private model failure" not in metrics_response.text
     frames = parse_sse(response)
     if cancelled:
         assert frames == []
@@ -193,6 +227,80 @@ async def test_generation_failure_or_cancellation_never_sends_done(streaming_tok
         [(event, payload)] = frames
         assert event == "error"
         assert payload["error"] == {"code": "worker_failure", "message": "Generation failed."}
+
+
+@pytest.mark.asyncio
+async def test_metrics_reports_generation_totals_and_worker_capacity(streaming_tokenizer):
+    decoding = Event()
+    resume = Event()
+    model = Mock()
+
+    def prefill(request, allocator):
+        kv = torch.zeros((22, 1, 4, 64), dtype=torch.float16)
+        allocator.append(request.request_id, kv, kv)
+        return 3
+
+    def decode(_requests, _tokens, _allocator):
+        if model.decode.call_count == 2:
+            decoding.set()
+            assert resume.wait(5)
+        return (7,)
+
+    model.prefill.side_effect = prefill
+    model.decode.side_effect = decode
+    with fake_runtime(model) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app()
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            rejected = await client.post("/v1/generate", json={"private field": "private value"})
+            assert rejected.status_code == 400
+            generating = asyncio.create_task(
+                client.post("/v1/generate", json={"prompt": "private prompt", "max_new_tokens": 3})
+            )
+            try:
+                assert await asyncio.to_thread(decoding.wait, 5)
+                response = await client.get("/metrics")
+                assert response.status_code == 200
+                assert response.headers["content-type"] == "application/json"
+                current = response.json()
+                assert current["accepted_requests"] == current["rejected_requests"] == 1
+                assert current["emitted_tokens"] == 2
+                assert current["completed_requests"] == 0
+                assert current["active_sequences"] == 1
+                assert current["kv_cache"] == {
+                    "total_blocks": 2,
+                    "occupied_blocks": 1,
+                    "reserved_blocks": 1,
+                    "live_cached_token_slots": 1,
+                    "block_occupancy": 0.5,
+                    "reservation_ratio": 0.5,
+                    "slot_fill": 1 / 16,
+                    "effective_pool_fill": 1 / 32,
+                }
+            finally:
+                resume.set()
+                generated = await asyncio.wait_for(generating, timeout=5)
+
+            async with asyncio.timeout(5):
+                while (response := await client.get("/metrics")).json()["active_sequences"]:
+                    await asyncio.sleep(0.001)
+            final = response.json()
+            assert final["completed_requests"] == 1
+            assert final["emitted_tokens"] == 3
+            assert final["pending_requests"] == final["kv_cache"]["live_cached_token_slots"] == 0
+            assert final["kv_cache"]["occupied_blocks"] == final["kv_cache"]["reserved_blocks"] == 0
+            assert final["outcomes"] == [{"state": "completed", "reason": "length", "count": 1}]
+            assert final["latency"]["ttft"]["count"] == 1
+            assert final["latency"]["itl"]["count"] == 2
+            for summary in final["latency"].values():
+                assert summary["mean_ns"] == summary["total_ns"] / summary["count"]
+            frames = parse_sse(generated)
+            assert frames[-1][0] == "done"
+            for private in ("private", "Hello", "world", "token_id", frames[-1][1]["request_id"]):
+                assert private not in response.text
 
 
 @pytest.mark.asyncio
@@ -267,20 +375,15 @@ async def test_blocked_write_is_supervised(streaming_tokenizer, monkeypatch, tri
                 raise BrokenPipeError
         sent.append(message)
 
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.4"},
-        "method": "POST",
-        "path": "/v1/generate",
-        "query_string": b"",
-        "headers": [(b"content-type", b"application/json")],
-    }
     with fake_runtime(model) as (_, load_tokenizer, *_):
         load_tokenizer.return_value = streaming_tokenizer
         app = service.create_app()
-        async with app.router.lifespan_context(app):
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
             runtime = app.state.runtime
-            response = asyncio.create_task(app(scope, incoming.get, send))
+            response = asyncio.create_task(post_generation(app, incoming.get, send))
             writing = asyncio.create_task(blocked.wait())
             try:
                 finished, _ = await asyncio.wait(
@@ -302,6 +405,14 @@ async def test_blocked_write_is_supervised(streaming_tokenizer, monkeypatch, tri
                         await asyncio.wait_for(request.wait_terminal(), timeout=2),
                         GenerationCompleted,
                     )
+                    assert not response.done()
+                    peer = await asyncio.wait_for(
+                        client.post("/v1/generate", json={"prompt": "prompt", "max_new_tokens": 1}),
+                        timeout=5,
+                    )
+                    frames = parse_sse(peer)
+                    assert [event for event, _ in frames] == ["token", "done"]
+                    assert frames[-1][1]["request_id"] != request.request_id
                     assert not response.done()
                     abort_write.set()
 
@@ -326,7 +437,11 @@ async def test_blocked_write_is_supervised(streaming_tokenizer, monkeypatch, tri
                     await asyncio.sleep(0.001)
             assert runtime.worker.metrics_snapshot().capacity == CapacityCounts(2, 2, 0, 0, 0, 0)
 
-    assert releases == [generation.request_id]
+    assert releases == (
+        [generation.request_id, frames[-1][1]["request_id"]]
+        if trigger == "success_drain"
+        else [generation.request_id]
+    )
     assert sent[0]["status"] == 200
     bodies = [message["body"] for message in sent[1:]]
     if trigger == "success_drain":
@@ -369,6 +484,279 @@ async def test_blocked_write_is_supervised(streaming_tokenizer, monkeypatch, tri
 
 
 @pytest.mark.asyncio
+async def test_concurrent_generations_obey_default_pending_and_active_limits(
+    streaming_tokenizer, monkeypatch
+):
+    monkeypatch.delenv("PAGEDCORE_MAX_PENDING_REQUESTS", raising=False)
+    monkeypatch.delenv("PAGEDCORE_MAX_ACTIVE_SEQUENCES", raising=False)
+    prefill_entered = Event()
+    resume_prefill = Event()
+    full_batch = Event()
+    active_limit_reached = Event()
+    resume_decode = Event()
+    model = Mock()
+
+    def prefill(_request, _allocator):
+        if not prefill_entered.is_set():
+            prefill_entered.set()
+            assert resume_prefill.wait(10)
+        return 2 if resume_decode.is_set() else 3
+
+    def decode(requests, _tokens, _allocator):
+        if len(requests) == 32:
+            if full_batch.is_set():
+                # Let the first full iteration publish its capacity before pausing.
+                active_limit_reached.set()
+                assert resume_decode.wait(10)
+            full_batch.set()
+        return (2 if resume_decode.is_set() else 3,) * len(requests)
+
+    model.prefill.side_effect = prefill
+    model.decode.side_effect = decode
+    payload = {"prompt": "prompt", "max_new_tokens": 40}
+    with fake_runtime(model, pool_blocks=100) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app()
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+            asyncio.timeout(20),
+            asyncio.TaskGroup() as group,
+        ):
+            responses = [group.create_task(client.post("/v1/generate", json=payload))]
+            try:
+                assert await asyncio.to_thread(prefill_entered.wait, 5)
+                for pending in range(1, 65):
+                    responses.append(group.create_task(client.post("/v1/generate", json=payload)))
+                    await wait_for_capacity(client, active=0, pending=pending)
+
+                overflow = await client.post("/v1/generate", json=payload)
+                assert overflow.status_code == 429
+                assert overflow.json()["error"]["code"] == "pending_queue_full"
+                assert all(not response.done() for response in responses)
+
+                resume_prefill.set()
+                assert await asyncio.to_thread(active_limit_reached.wait, 5)
+                metrics = await wait_for_capacity(client, active=32, pending=33)
+                assert metrics["kv_cache"]["reserved_blocks"] == 96
+                assert metrics["kv_cache"]["total_blocks"] == 100
+                assert all(not response.done() for response in responses)
+            finally:
+                resume_prefill.set()
+                resume_decode.set()
+
+            await asyncio.gather(*responses)
+            metrics = await wait_for_capacity(client, active=0, pending=0)
+            assert metrics["completed_requests"] == 65
+            assert metrics["kv_cache"]["reserved_blocks"] == 0
+
+        request_ids = set()
+        for response in responses:
+            result = response.result()
+            assert result.status_code == 200
+            frames = parse_sse(result)
+            assert frames[-1][0] == "done"
+            assert frames[-1][1]["finish_reason"] == "eos"
+            request_ids.add(frames[-1][1]["request_id"])
+        assert len(request_ids) == 65
+        assert app.state.runtime is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stage", [RequestState.PENDING, RequestState.PREFILLING, RequestState.DECODING]
+)
+async def test_disconnect_closes_stream_and_releases_worker_ownership(
+    streaming_tokenizer, stage, monkeypatch
+):
+    entered = Event()
+    resume = Event()
+    released = Event()
+    calls = []
+    releases = []
+    model = Mock()
+    release_all = KVAllocator.release_all
+
+    def release(allocator, request_id):
+        release_all(allocator, request_id)
+        releases.append(request_id)
+        released.set()
+
+    monkeypatch.setattr(KVAllocator, "release_all", release)
+
+    def prefill(request, allocator):
+        calls.append(request)
+        kv = torch.zeros((22, 1, 4, 64), dtype=torch.float16)
+        allocator.append(request.request_id, kv, kv)
+        if stage is not RequestState.DECODING:
+            entered.set()
+            assert resume.wait(10)
+        return 3
+
+    def decode(requests, _tokens, _allocator):
+        entered.set()
+        assert resume.wait(10)
+        return (7,) * len(requests)
+
+    model.prefill.side_effect = prefill
+    model.decode.side_effect = decode
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "http.request", "body": b'{"prompt":"prompt","max_new_tokens":2}'})
+    response_started = asyncio.Event()
+    first_token = asyncio.Event()
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.start":
+            response_started.set()
+        elif message["body"].startswith(b"event: token\n"):
+            first_token.set()
+
+    with fake_runtime(model) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app()
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+            asyncio.TaskGroup() as group,
+        ):
+            try:
+                if stage is RequestState.PENDING:
+                    peer = group.create_task(
+                        client.post("/v1/generate", json={"prompt": "prompt", "max_new_tokens": 1})
+                    )
+                    assert await asyncio.to_thread(entered.wait, 5)
+                response = group.create_task(post_generation(app, incoming.get, send))
+                await asyncio.wait_for(response_started.wait(), 5)
+                assert await asyncio.to_thread(entered.wait, 5)
+                if stage is RequestState.PENDING:
+                    request = None
+                    await wait_for_capacity(client, active=0, pending=1)
+                else:
+                    [request] = calls
+                    assert request.state is stage
+                if stage is RequestState.DECODING:
+                    await asyncio.wait_for(first_token.wait(), 5)
+
+                incoming.put_nowait({"type": "http.disconnect"})
+                await asyncio.wait_for(response, 5)
+                assert sent[0]["status"] == 200
+                if request is not None:
+                    assert request.transport_terminal.status is TransportStatus.DISCONNECTED
+                    assert request.timing.generation_terminal is None
+                assert [message["body"].partition(b"\n")[0] for message in sent[1:]] == (
+                    [b"event: token"] if stage is RequestState.DECODING else []
+                )
+            finally:
+                resume.set()
+
+            if request is None:
+                frames = parse_sse(await asyncio.wait_for(peer, 5))
+                assert [event for event, _ in frames] == ["token", "done"]
+                owner = frames[-1][1]["request_id"]
+                assert [call.request_id for call in calls] == [owner]
+            else:
+                terminal = await asyncio.wait_for(request.wait_terminal(), 5)
+                assert isinstance(terminal, GenerationCancelled)
+                assert terminal.reason is ErrorCode.CLIENT_DISCONNECTED
+                owner = terminal.request_id
+            assert await asyncio.to_thread(released.wait, 5)
+            metrics = await wait_for_capacity(client, active=0, pending=0)
+            assert {"state": "cancelled", "reason": "client_disconnected", "count": 1} in metrics[
+                "outcomes"
+            ]
+            assert metrics["kv_cache"]["occupied_blocks"] == 0
+            assert metrics["kv_cache"]["reserved_blocks"] == 0
+            assert metrics["kv_cache"]["live_cached_token_slots"] == 0
+        assert releases == [owner]
+
+
+@pytest.mark.asyncio
+async def test_unsafe_worker_failure_closes_admission_and_readiness(streaming_tokenizer):
+    model = Mock()
+    model.prefill.side_effect = KVStateError("private ownership failure")
+    with fake_runtime(model) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app()
+        with pytest.raises(WorkerTerminationRequired, match="without safe cleanup"):
+            async with (
+                app.router.lifespan_context(app),
+                AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+            ):
+                assert (await client.get("/readyz")).status_code == 200
+                failed = await asyncio.wait_for(
+                    client.post("/v1/generate", json={"prompt": "prompt", "max_new_tokens": 1}), 5
+                )
+                assert [event for event, _ in parse_sse(failed)] == ["error"]
+                assert "private ownership failure" not in failed.text
+                assert (await client.get("/healthz")).status_code == 200
+                assert (await client.get("/readyz")).status_code == 503
+                rejected = await client.post("/v1/generate", json={"prompt": "prompt"})
+                assert rejected.status_code == 503
+                assert rejected.json()["error"]["code"] == "model_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_live_http_client_receives_incremental_sse_and_can_disconnect(streaming_tokenizer):
+    resume = Event()
+    model = Mock()
+    model.prefill.return_value = 3
+
+    def decode(requests, _tokens, _allocator):
+        assert resume.wait(10)
+        return (7,) * len(requests)
+
+    model.decode.side_effect = decode
+    with (
+        fake_runtime(model) as (_, load_tokenizer, *_),
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener,
+    ):
+        load_tokenizer.return_value = streaming_tokenizer
+        listener.bind(("127.0.0.1", 0))
+        host, port = listener.getsockname()
+        app = service.create_app()
+        server = uvicorn.Server(
+            uvicorn.Config(app, lifespan="on", http="h11", log_level="critical", access_log=False)
+        )
+        async with asyncio.TaskGroup() as group:
+            serving = group.create_task(server.serve(sockets=[listener]))
+            try:
+                async with asyncio.timeout(5):
+                    while not server.started:
+                        assert not serving.done()
+                        await asyncio.sleep(0.001)
+                async with AsyncClient(base_url=f"http://{host}:{port}", trust_env=False) as client:
+                    payload = {"prompt": "prompt", "max_new_tokens": 2}
+                    async with client.stream("POST", "/v1/generate", json=payload) as response:
+                        assert response.status_code == 200
+                        assert response.headers["content-type"].split(";")[0] == "text/event-stream"
+                        lines = response.aiter_lines()
+                        assert await anext(lines) == "event: token"
+                        data = await anext(lines)
+                        frame = json.loads(data.removeprefix("data: "))
+                        assert frame["index"] == 0 and frame["text_delta"] == "Hello\n"
+                        assert await anext(lines) == ""
+                        [request, _] = model.prefill.call_args.args
+                    async with asyncio.timeout(5):
+                        while request.cancellation_reason is None:
+                            await asyncio.sleep(0.001)
+                    assert request.cancellation_reason is ErrorCode.CLIENT_DISCONNECTED
+                    resume.set()
+                    terminal = await asyncio.wait_for(request.wait_terminal(), 5)
+                    assert isinstance(terminal, GenerationCancelled)
+                    assert terminal.output_tokens == 1
+                    healthy = await client.post("/v1/generate", json=payload)
+                    assert [event for event, _ in parse_sse(healthy)] == ["token", "token", "done"]
+                    metrics = await wait_for_capacity(client, active=0, pending=0)
+                    assert metrics["cancelled_requests"] == metrics["completed_requests"] == 1
+                    assert metrics["kv_cache"]["reserved_blocks"] == 0
+            finally:
+                resume.set()
+                server.should_exit = True
+
+
+@pytest.mark.asyncio
 async def test_readiness_follows_initialization_and_worker_shutdown(monkeypatch):
     model = BlockingModel()
     startup_steps = []
@@ -398,7 +786,18 @@ async def test_readiness_follows_initialization_and_worker_shutdown(monkeypatch)
         record_loader(allocate_pool, "pool")
         app = service.create_app()
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/healthz")).status_code == 200
             assert (await client.get("/readyz")).status_code == 503
+            assert (await client.post("/v1/generate")).status_code == 503
+            metrics = await client.get("/metrics")
+            assert metrics.status_code == 200
+            assert (
+                metrics.json()["accepted_requests"]
+                == metrics.json()["kv_cache"]["total_blocks"]
+                == 0
+            )
+            assert metrics.json()["rejected_requests"] == 1
+            assert all(summary["mean_ns"] is None for summary in metrics.json()["latency"].values())
             lifespan = app.router.lifespan_context(app)
             await lifespan.__aenter__()
             try:
@@ -433,11 +832,13 @@ async def test_readiness_follows_initialization_and_worker_shutdown(monkeypatch)
                         receive,
                     )
                 )
+                assert (await client.get("/metrics")).json()["pending_requests"] == 1
             finally:
                 shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
                 try:
                     assert await asyncio.to_thread(stopping.wait, 5)
                     assert (await client.get("/readyz")).status_code == 503
+                    assert (await client.get("/healthz")).status_code == 200
                     assert not runtime.pending.try_enqueue(make_request("late"))
                 finally:
                     model.resume.set()
