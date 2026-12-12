@@ -25,6 +25,8 @@ from pagedcore.engine_types import (
     RequestState,
     RequestTiming,
     TokenEvent,
+    TransportStatus,
+    TransportTerminal,
     validate_request_transition,
 )
 from pagedcore.measurements import WorkerMeasurements, WorkerMetricsSnapshot
@@ -67,6 +69,7 @@ class GenerationRequest:
         self._cancellation: CancellationReason | None = None
         self._work_ready: Event | None = None
         self._terminal: GenerationTerminal | None = None
+        self._transport_terminal: TransportTerminal | None = None
         self._output_tokens = 0
         self._measurements: WorkerMeasurements | None = None
         self._arrival: MonotonicTimestamp | None = None
@@ -102,6 +105,26 @@ class GenerationRequest:
         with self._lock:
             return self._timing()
 
+    @property
+    def transport_terminal(self) -> TransportTerminal | None:
+        with self._lock:
+            return self._transport_terminal
+
+    def finish_transport(
+        self,
+        status: TransportStatus,
+        error: EngineError | None,
+        *,
+        cancel_reason: CancellationReason | None = None,
+    ) -> None:
+        with self._lock:
+            if self._transport_terminal is None:
+                self._transport_terminal = TransportTerminal(
+                    self.request_id, MonotonicTimestamp(monotonic_ns()), status, error
+                )
+                if cancel_reason is not None:
+                    self._signal_cancel(cancel_reason)
+
     def _timing(self) -> RequestTiming | None:
         if self._arrival is None:
             return None
@@ -111,14 +134,18 @@ class GenerationRequest:
             self._first_token,
             self._last_token,
             None if self._terminal is None else self._terminal.terminal_at,
+            None if self._transport_terminal is None else self._transport_terminal.terminal_at,
         )
 
     def signal_cancel(self, reason: CancellationReason) -> None:
         with self._lock:
-            if self._terminal is None and self._cancellation is None:
-                self._cancellation = reason
-                if self._work_ready is not None:
-                    self._work_ready.set()
+            self._signal_cancel(reason)
+
+    def _signal_cancel(self, reason: CancellationReason) -> None:
+        if self._terminal is None and self._cancellation is None:
+            self._cancellation = reason
+            if self._work_ready is not None:
+                self._work_ready.set()
 
     def _mark_pending(
         self, work_ready: Event, measurements: WorkerMeasurements
@@ -305,10 +332,8 @@ class PendingRequests:
         """Return false if closed, full, or cancelled before insertion."""
         return self.try_enqueue_with_error(request) is None
 
-    def try_enqueue_with_error(
-        self, request: GenerationRequest, *, enqueue: bool = True
-    ) -> ErrorCode | None:
-        """Check admission under the queue lock, optionally inserting the request."""
+    def try_enqueue_with_error(self, request: GenerationRequest) -> ErrorCode | None:
+        """Insert atomically and return the reason for any rejection."""
         with self._lock:
             if not self._accepting:
                 return ErrorCode.MODEL_UNAVAILABLE
@@ -316,8 +341,6 @@ class PendingRequests:
                 raise ValueError("Request is already pending")
             if len(self._requests) == self._limit:
                 return ErrorCode.PENDING_QUEUE_FULL
-            if not enqueue:
-                return request.cancellation_reason
             cancellation = request._mark_pending(self._work_ready, self._measurements)
             if cancellation is not None:
                 return cancellation

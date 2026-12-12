@@ -102,16 +102,6 @@ async def test_generate_returns_json_rejections_before_streaming(runtime, status
     assert len(runtime.pending) == pending_before
 
 
-async def test_generate_does_not_enqueue_without_token_delivery(runtime):
-    app = service.create_app()
-    app.state.runtime = runtime
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/v1/generate", json={"prompt": "x", "max_new_tokens": 2})
-
-    assert response.status_code == 501
-    assert len(runtime.pending) == runtime.preprocessing_in_use == 0
-
-
 @pytest.mark.parametrize(
     "body",
     [

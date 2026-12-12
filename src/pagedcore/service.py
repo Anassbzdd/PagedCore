@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncGenerator, AsyncIterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -15,17 +16,33 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
+from starlette.types import Message, Receive, Scope, Send
 from transformers import AutoTokenizer
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from pagedcore.config import PagedCoreConfig, load_config
-from pagedcore.engine_types import ErrorCode, MonotonicTimestamp, RequestId
+from pagedcore.engine_types import (
+    CancellationReason,
+    EngineError,
+    ErrorCode,
+    GenerationCancelled,
+    GenerationCompleted,
+    GenerationFailed,
+    GenerationTerminal,
+    MonotonicTimestamp,
+    RequestId,
+    TransportStatus,
+)
 from pagedcore.kv_cache import KVAllocator, allocate_kv_pool
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
 from pagedcore.weights import load_weights
 from pagedcore.worker import PagedTokenModel, WorkerIteration, WorkerTerminationRequired
 
 _LOG = logging.getLogger(__name__)
+_BYTE_FALLBACK = re.compile(r"<0x[0-9A-Fa-f]{2}>")
+_WRITE_DEADLINE = EngineError(ErrorCode.SLOW_CONSUMER, "Stream write deadline exceeded.")
+_MAILBOX_FULL = EngineError(ErrorCode.SLOW_CONSUMER, "Stream token mailbox is full.")
 _PRE_STREAM_ERRORS = {
     ErrorCode.INVALID_REQUEST: (400, "Request validation failed."),
     ErrorCode.REQUEST_BODY_TOO_LARGE: (413, "Request body is too large."),
@@ -109,8 +126,8 @@ def _tokenize_prompt(tokenizer: PreTrainedTokenizerBase, prompt: str) -> tuple[i
     return tuple(tokenizer.encode(prompt, add_special_tokens=True, truncation=False))
 
 
-async def prepare_generation(request: Request, *, enqueue: bool = True) -> GenerationRequest:
-    """Validate a request and, when streaming is available, enqueue it."""
+async def prepare_generation(request: Request) -> GenerationRequest:
+    """Validate and enqueue a request before the response stream opens."""
     arrival = MonotonicTimestamp(monotonic_ns())
     runtime: _Runtime | None = request.app.state.runtime
     if runtime is None or not runtime.worker.is_ready:
@@ -143,7 +160,7 @@ async def prepare_generation(request: Request, *, enqueue: bool = True) -> Gener
             raise PreprocessingError(ErrorCode.KV_CAPACITY_EXCEEDED)
 
         generation = GenerationRequest(inputs, config)
-        rejection = runtime.pending.try_enqueue_with_error(generation, enqueue=enqueue)
+        rejection = runtime.pending.try_enqueue_with_error(generation)
         if rejection is not None:
             raise PreprocessingError(rejection)
         return generation
@@ -152,6 +169,208 @@ async def prepare_generation(request: Request, *, enqueue: bool = True) -> Gener
             job.add_done_callback(runtime.release_preprocessing)
         else:
             runtime.release_preprocessing(job)
+
+
+def _sse_frame(event: str, data: dict[str, object]) -> tuple[str, str]:
+    return event, f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+
+
+async def _generation_events(
+    generation: GenerationRequest, tokenizer: PreTrainedTokenizerBase
+) -> AsyncGenerator[tuple[str, str], None]:
+    token_ids: list[int] = []
+    sent_chars = 0
+    special_ids = set(tokenizer.all_special_ids)
+
+    def decode() -> str:
+        return tokenizer.decode(
+            token_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )
+
+    while (event := await generation.next_token()) is not None:
+        token_ids.append(event.token_id)
+        delta = ""
+        if event.token_id not in special_ids:
+            piece = tokenizer.convert_ids_to_tokens(event.token_id)
+            # TinyLlama's byte fallback can revise a whole run when another byte
+            # arrives. A non-byte token closes the run; skipped specials don't.
+            if not _BYTE_FALLBACK.fullmatch(piece):
+                text = decode()
+                delta = text[sent_chars:]
+                sent_chars = len(text)
+        yield _sse_frame(
+            "token",
+            {
+                "request_id": event.request_id,
+                "index": event.index,
+                "token_id": event.token_id,
+                "text_delta": delta,
+            },
+        )
+
+    terminal = await generation.wait_terminal()
+    if isinstance(terminal, GenerationCompleted):
+        yield _sse_frame(
+            "done",
+            {
+                "request_id": terminal.request_id,
+                "output_tokens": terminal.output_tokens,
+                "finish_reason": terminal.finish_reason.value,
+                "text_delta": decode()[sent_chars:] if token_ids else "",
+            },
+        )
+    elif isinstance(terminal, GenerationFailed):
+        yield _sse_frame(
+            "error",
+            {
+                "request_id": terminal.request_id,
+                "error": {"code": terminal.error.code.value, "message": terminal.error.message},
+            },
+        )
+
+
+class _StreamWriteTimeout(TimeoutError):
+    pass
+
+
+class _GenerationResponse(Response):
+    media_type = "text/event-stream"
+
+    def __init__(
+        self,
+        generation: GenerationRequest,
+        tokenizer: PreTrainedTokenizerBase,
+        write_timeout: float,
+    ) -> None:
+        self.status_code = 200
+        self.background = None
+        self.init_headers()
+        self._generation = generation
+        self._events = _generation_events(generation, tokenizer)
+        self._write_timeout = write_timeout
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        terminal = asyncio.create_task(self._generation.wait_terminal())
+        disconnect = asyncio.create_task(self._listen_for_disconnect(receive))
+        stream = asyncio.create_task(self._stream(send, terminal))
+        status = TransportStatus.FAILED
+        error: EngineError | None = None
+        try:
+            finished, _ = await asyncio.wait(
+                (disconnect, stream), return_when=asyncio.FIRST_COMPLETED
+            )
+            if disconnect in finished:
+                disconnect.result()
+                status = TransportStatus.DISCONNECTED
+            else:
+                status, error = stream.result()
+        except ClientDisconnect:
+            status = TransportStatus.DISCONNECTED
+        except _StreamWriteTimeout:
+            error = _WRITE_DEADLINE
+        except asyncio.CancelledError:
+            status = TransportStatus.DISCONNECTED
+            raise
+        finally:
+            cancel_reason: CancellationReason | None = None
+            if error is not None and error.code is ErrorCode.SLOW_CONSUMER:
+                cancel_reason = ErrorCode.SLOW_CONSUMER
+            elif status is not TransportStatus.CLOSED:
+                cancel_reason = ErrorCode.CLIENT_DISCONNECTED
+            self._generation.finish_transport(status, error, cancel_reason=cancel_reason)
+            for task in (stream, disconnect, terminal):
+                task.cancel()
+            await asyncio.gather(stream, disconnect, terminal, return_exceptions=True)
+            await self._events.aclose()
+        if self.background is not None:
+            await self.background()
+
+    @staticmethod
+    async def _listen_for_disconnect(receive: Receive) -> None:
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    async def _stream(
+        self, send: Send, terminal: asyncio.Task[GenerationTerminal]
+    ) -> tuple[TransportStatus, EngineError | None]:
+        start: Message = {
+            "type": "http.response.start",
+            "status": self.status_code,
+            "headers": self.raw_headers,
+        }
+        if not await self._write(send, start, terminal):
+            return self._interrupted_outcome(terminal.result())
+
+        async for event, frame in self._events:
+            body: Message = {
+                "type": "http.response.body",
+                "body": frame.encode(self.charset),
+                "more_body": True,
+            }
+            watch_terminal = terminal if event == "token" else None
+            if not await self._write(send, body, watch_terminal):
+                outcome = terminal.result()
+                if isinstance(outcome, GenerationCancelled):
+                    return self._interrupted_outcome(outcome)
+                # The failed generation discarded its mailbox. The next frame is its error.
+
+        outcome = await terminal
+        if isinstance(outcome, GenerationCancelled) and outcome.reason is ErrorCode.SLOW_CONSUMER:
+            return self._interrupted_outcome(outcome)
+        await self._write(send, {"type": "http.response.body", "body": b"", "more_body": False})
+        if (
+            isinstance(outcome, GenerationCancelled)
+            and outcome.reason is ErrorCode.CLIENT_DISCONNECTED
+        ):
+            return TransportStatus.DISCONNECTED, None
+        return TransportStatus.CLOSED, None
+
+    @staticmethod
+    def _interrupted_outcome(
+        outcome: GenerationTerminal,
+    ) -> tuple[TransportStatus, EngineError | None]:
+        if isinstance(outcome, GenerationFailed):
+            return TransportStatus.FAILED, outcome.error
+        if isinstance(outcome, GenerationCancelled):
+            if outcome.reason is ErrorCode.SLOW_CONSUMER:
+                return TransportStatus.FAILED, _MAILBOX_FULL
+            if outcome.reason is ErrorCode.CLIENT_DISCONNECTED:
+                return TransportStatus.DISCONNECTED, None
+        return TransportStatus.FAILED, None
+
+    async def _write(
+        self, send: Send, message: Message, terminal: asyncio.Task[GenerationTerminal] | None = None
+    ) -> bool:
+        deadline = asyncio.timeout(self._write_timeout)
+        try:
+            async with deadline:
+                if terminal is None:
+                    await send(message)
+                    return True
+                write = asyncio.ensure_future(send(message))
+                try:
+                    finished, _ = await asyncio.wait(
+                        (write, terminal), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if write not in finished and not isinstance(
+                        terminal.result(), GenerationCompleted
+                    ):
+                        return False
+                    # Completion still owes the client every accepted token.
+                    await write
+                    return True
+                finally:
+                    if not write.done():
+                        write.cancel()
+                        await asyncio.gather(write, return_exceptions=True)
+                    elif not write.cancelled():
+                        write.exception()
+        except TimeoutError as exc:
+            if deadline.expired():
+                raise _StreamWriteTimeout from exc
+            raise ClientDisconnect from exc
+        except OSError as exc:
+            raise ClientDisconnect from exc
 
 
 def _run_worker(
@@ -248,15 +467,17 @@ def create_app() -> FastAPI:
     @app.post("/v1/generate")
     async def generate(request: Request) -> Response:
         try:
-            # Requests can be validated before token delivery is available.
-            await prepare_generation(request, enqueue=False)
+            generation = await prepare_generation(request)
         except PreprocessingError as error:
             status, message = _PRE_STREAM_ERRORS[error.code]
             return JSONResponse(
                 status_code=status,
                 content={"error": {"code": error.code.value, "message": message}},
             )
-        return Response(status_code=501)
+        runtime: _Runtime = app.state.runtime
+        return _GenerationResponse(
+            generation, runtime.tokenizer, runtime.config.stream_write_timeout_seconds
+        )
 
     @app.get("/readyz")
     async def ready() -> Response:
