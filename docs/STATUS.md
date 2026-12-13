@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 12, 2026. **The next implementation gate is P8.1, structured logs.**
+Updated December 13, 2026. **The next implementation gate is P8.2, measurement validation.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -29,6 +29,7 @@ reported score differences.
 | Operational endpoints | December 12 [CPU ASGI tests](../tests/service/test_lifespan.py) on the working tree based on `7c364fe` cover process liveness, admission-based readiness, aggregate counters, and KV gauges during generation and after cleanup. All 50 service tests and 962 routine CPU tests passed. |
 | Service integration | December 12 [CPU service tests](../tests/service/) on the working tree based on `7c364fe` passed all 56 cases. They verify HTTP ingress and SSE contracts, the 32-active and 64-pending defaults under concurrent generation, disconnects during pending/prefill/decode, healthy-client progress during a blocked send, readiness loss after an unsafe worker failure, and separate cooperative and stuck-worker shutdown paths. The Uvicorn loopback test verifies incremental SSE and TCP disconnect handling with a fake model. The routine CPU suite passed 968 tests. T4 service validation remains open. |
 | Server CLI | December 12 [CPU CLI tests](../tests/unit/test_cli.py) verify the localhost default, flag precedence, safe startup JSON, validation, and nonzero exit on lifespan and socket bind failures. The [CPU report](../results/validation/2026-12-12-p7.8-cpu.json) records source attribution, test results and the installed-wheel help smoke. T4 service startup remains open. |
+| Structured lifecycle logs | December 13 [CPU logging tests](../tests/unit/test_lifecycle_logging.py) and [service tests](../tests/service/) on the working tree based on `c54c6f7` verify JSON transitions, monotonic durations, counts, stable completion/cancellation/failure reasons, all pre-stream rejections, matching SSE IDs, separate delivery outcomes, privacy and logging-sink failure isolation. All 986 routine non-GPU tests, Ruff, strict mypy and distribution builds passed. T4 service behavior remains unvalidated. |
 
 The [raw ZIP](../results/validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip)
 contains the source snapshot, test reports and raw tensors from one visible
@@ -59,7 +60,9 @@ for the exact replay notebook and the command to package changed source.
   1,536 MiB margin. All four memory workloads and both reuse checks passed.
 - **P6.8** has CPU failure-injection coverage. Real T4 device-failure validation
   remains open.
-- **P8.1** will add structured, content-free request lifecycle logs.
+- **P8.1** is complete with CPU evidence for content-free JSON lifecycle logs.
+- **P8.2** will validate the existing monotonic measurements and independent
+  generation/delivery status against controlled fixtures.
   Independent model coverage, held-out quality, benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)

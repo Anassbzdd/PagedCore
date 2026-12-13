@@ -537,6 +537,19 @@ without attempting further KV cleanup. The supervisor owns process termination.
 
 ## Measurements
 
+Request lifecycle logs are JSON lines on stderr from `pagedcore.lifecycle`,
+configured at service startup with `log_level`. Each INFO record contains a
+server-generated request ID, event, previous and current state, `duration_ns`,
+prompt/requested-output/published-output token counts, and a stable reason code
+(or `null`). Duration is elapsed server monotonic time since HTTP preprocessing
+started; it includes preprocessing and is not the metrics arrival-to-terminal
+latency. Generation transitions and transport termination are separate events;
+repeated terminal calls do not emit duplicates. Pre-stream rejections have their
+own IDs and unknown input counts are `null`. Records select only these scalar
+fields, excluding text, token IDs, headers, exception messages and cache paths.
+The service keeps no log history or per-token records, and a failed logging sink
+cannot interrupt request state changes or cleanup.
+
 Use monotonic timestamps and distinguish generation from delivery:
 
 - `arrival`: validated request accepted into pending state.

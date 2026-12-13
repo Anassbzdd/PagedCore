@@ -38,6 +38,7 @@ from pagedcore.engine_types import (
     TransportStatus,
 )
 from pagedcore.kv_cache import KVAllocator, allocate_kv_pool
+from pagedcore.lifecycle_logging import configure_lifecycle_logging, log_lifecycle
 from pagedcore.measurements import WorkerMeasurements
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
 from pagedcore.weights import load_weights
@@ -131,9 +132,17 @@ def _tokenize_prompt(tokenizer: PreTrainedTokenizerBase, prompt: str) -> tuple[i
     return tuple(tokenizer.encode(prompt, add_special_tokens=True, truncation=False))
 
 
-async def prepare_generation(request: Request) -> GenerationRequest:
+async def prepare_generation(
+    request: Request,
+    *,
+    request_id: RequestId | None = None,
+    arrival: MonotonicTimestamp | None = None,
+) -> GenerationRequest:
     """Validate and enqueue a request before the response stream opens."""
-    arrival = MonotonicTimestamp(monotonic_ns())
+    if arrival is None:
+        arrival = MonotonicTimestamp(monotonic_ns())
+    if request_id is None:
+        request_id = RequestId(uuid4().hex)
     runtime: _Runtime | None = request.app.state.runtime
     if runtime is None or not runtime.worker.is_ready:
         raise PreprocessingError(ErrorCode.MODEL_UNAVAILABLE)
@@ -158,9 +167,7 @@ async def prepare_generation(request: Request) -> GenerationRequest:
 
         if len(prompt_ids) + max_new_tokens > config.context_limit:
             raise PreprocessingError(ErrorCode.CONTEXT_LIMIT_EXCEEDED)
-        inputs = RequestInput(
-            RequestId(uuid4().hex), arrival, prompt_ids, max_new_tokens, ignore_eos
-        )
+        inputs = RequestInput(request_id, arrival, prompt_ids, max_new_tokens, ignore_eos)
         if inputs.required_kv_blocks > runtime.total_kv_blocks:
             raise PreprocessingError(ErrorCode.KV_CAPACITY_EXCEEDED)
 
@@ -406,8 +413,8 @@ def _run_worker(
     initialized.set_result(runtime)
     try:
         worker.run_forever()
-    except WorkerTerminationRequired as error:
-        _LOG.critical("%s", error)
+    except WorkerTerminationRequired:
+        _LOG.critical("Worker stopped unsafely. Process termination required.")
 
 
 def create_app(config: PagedCoreConfig | None = None) -> FastAPI:
@@ -420,6 +427,7 @@ def create_app(config: PagedCoreConfig | None = None) -> FastAPI:
         if running:
             raise RuntimeError("The app already owns a model worker")
         settings = load_config() if config is None else config
+        configure_lifecycle_logging(settings.log_level)
         pending = PendingRequests(settings)
         initialized: Future[_Runtime] = Future()
         thread = Thread(
@@ -460,8 +468,8 @@ def create_app(config: PagedCoreConfig | None = None) -> FastAPI:
                             "Tokenization did not stop within the shutdown budget. "
                             "Process termination required."
                         )
-            except WorkerTerminationRequired as error:
-                _LOG.critical("Graceful shutdown failed. %s", error)
+            except WorkerTerminationRequired:
+                _LOG.critical("Graceful shutdown failed. Process termination required.")
                 raise
             # Keep ownership attached to the app if safe shutdown was not proved.
             app.state.runtime = None
@@ -473,11 +481,24 @@ def create_app(config: PagedCoreConfig | None = None) -> FastAPI:
     @app.post("/v1/generate")
     async def generate(request: Request) -> Response:
         nonlocal rejected_requests
+        request_id = RequestId(uuid4().hex)
+        arrival = MonotonicTimestamp(monotonic_ns())
         try:
-            generation = await prepare_generation(request)
+            generation = await prepare_generation(request, request_id=request_id, arrival=arrival)
         except PreprocessingError as error:
             status, message = _PRE_STREAM_ERRORS[error.code]
             rejected_requests += 1
+            log_lifecycle(
+                request_id,
+                event="request_rejected",
+                previous_state="received",
+                state="rejected",
+                started_at=arrival,
+                prompt_tokens=None,
+                requested_output_tokens=None,
+                output_tokens=0,
+                reason=error.code,
+            )
             return JSONResponse(
                 status_code=status,
                 content={"error": {"code": error.code.value, "message": message}},

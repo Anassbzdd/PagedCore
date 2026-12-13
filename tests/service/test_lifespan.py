@@ -148,7 +148,7 @@ async def wait_for_capacity(client, *, active, pending):
     ],
 )
 async def test_generate_streams_one_frame_per_token_then_done(
-    streaming_tokenizer, choices, ignore_eos, output_ids, deltas, finish, flush
+    streaming_tokenizer, choices, ignore_eos, output_ids, deltas, finish, flush, capsys
 ):
     model = Mock()
     model.prefill.return_value = choices[0]
@@ -188,6 +188,24 @@ async def test_generate_streams_one_frame_per_token_then_done(
     assert "".join(payload["text_delta"] for _, payload in frames) == streaming_tokenizer.decode(
         output_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
     )
+    logs = capsys.readouterr().err
+    events = [json.loads(line) for line in logs.splitlines()]
+    assert all(event["request_id"] == request_id for event in events)
+    assert [event["state"] for event in events] == [
+        "validated",
+        "pending",
+        "admitted",
+        "prefilling",
+        *(["decoding"] if len(choices) > 1 else []),
+        "completed",
+        events[-1]["state"],
+    ]
+    assert events[-2]["reason"] == finish
+    assert events[-2]["output_tokens"] == len(output_ids)
+    assert events[-1]["event"] == "transport_terminal"
+    assert events[-1]["state"] in {"closed", "disconnected"}
+    for private in ("Hello", "world", "token_id", "text_delta"):
+        assert private not in logs
 
 
 @pytest.mark.asyncio

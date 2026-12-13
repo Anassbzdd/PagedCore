@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, current_thread
 from unittest.mock import AsyncMock, Mock
@@ -62,7 +63,11 @@ async def rejects(request, code):
         (503, ErrorCode.MODEL_UNAVAILABLE),
     ],
 )
-async def test_generate_returns_json_rejections_before_streaming(runtime, status, code):
+async def test_generate_returns_json_rejections_before_streaming(
+    runtime, status, code, caplog, monkeypatch
+):
+    monkeypatch.setattr(logging.getLogger("pagedcore.lifecycle"), "propagate", True)
+    caplog.set_level(logging.INFO, logger="pagedcore.lifecycle")
     app = service.create_app()
     app.state.runtime = runtime
     body = b'{"prompt":"private prompt","max_new_tokens":2}'
@@ -89,7 +94,9 @@ async def test_generate_returns_json_rejections_before_streaming(runtime, status
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
-            "/v1/generate", content=body, headers={"content-type": "application/json"}
+            "/v1/generate",
+            content=body,
+            headers={"content-type": "application/json", "authorization": "Bearer private-secret"},
         )
 
     assert response.status_code == status
@@ -100,6 +107,20 @@ async def test_generate_returns_json_rejections_before_streaming(runtime, status
     assert isinstance(payload["error"]["message"], str) and payload["error"]["message"]
     assert "private" not in response.text
     assert len(runtime.pending) == pending_before
+    events = [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == "pagedcore.lifecycle"
+    ]
+    rejected = events[-1]
+    assert rejected["event"] == "request_rejected"
+    assert rejected["state"] == "rejected"
+    assert rejected["reason"] == code.value
+    assert len(rejected["request_id"]) == 32
+    assert rejected["duration_ns"] >= 0
+    assert rejected["output_tokens"] == 0
+    assert rejected["prompt_tokens"] is rejected["requested_output_tokens"] is None
+    assert "private" not in json.dumps(events)
 
 
 @pytest.mark.parametrize(

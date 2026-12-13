@@ -29,6 +29,7 @@ from pagedcore.engine_types import (
     TransportTerminal,
     validate_request_transition,
 )
+from pagedcore.lifecycle_logging import log_lifecycle
 from pagedcore.measurements import WorkerMeasurements, WorkerMetricsSnapshot
 
 if TYPE_CHECKING:
@@ -76,6 +77,7 @@ class GenerationRequest:
         self._admission: MonotonicTimestamp | None = None
         self._first_token: MonotonicTimestamp | None = None
         self._last_token: MonotonicTimestamp | None = None
+        self._log_transition(RequestState.RECEIVED, self._state)
 
     @property
     def inputs(self) -> RequestInput:
@@ -124,6 +126,18 @@ class GenerationRequest:
                 )
                 if cancel_reason is not None:
                     self._signal_cancel(cancel_reason)
+                log_lifecycle(
+                    self.request_id,
+                    event="transport_terminal",
+                    previous_state=None,
+                    state=status.value,
+                    started_at=self.inputs.arrival,
+                    finished_at=self._transport_terminal.terminal_at,
+                    prompt_tokens=len(self.inputs.prompt_ids),
+                    requested_output_tokens=self.inputs.max_new_tokens,
+                    output_tokens=self._output_tokens,
+                    reason=error.code if error is not None else cancel_reason,
+                )
 
     def _timing(self) -> RequestTiming | None:
         if self._arrival is None:
@@ -179,9 +193,31 @@ class GenerationRequest:
         with self._lock:
             self._transition(RequestState.DECODING)
 
-    def _transition(self, state: RequestState) -> None:
+    def _transition(
+        self, state: RequestState, reason: FinishReason | ErrorCode | None = None
+    ) -> None:
         validate_request_transition(self._state, state)
+        previous_state = self._state
         self._state = state
+        self._log_transition(previous_state, state, reason)
+
+    def _log_transition(
+        self,
+        previous_state: RequestState | None,
+        state: RequestState,
+        reason: FinishReason | ErrorCode | None = None,
+    ) -> None:
+        log_lifecycle(
+            self.request_id,
+            event="generation_transition",
+            previous_state=None if previous_state is None else previous_state.value,
+            state=state.value,
+            started_at=self.inputs.arrival,
+            prompt_tokens=len(self.inputs.prompt_ids),
+            requested_output_tokens=self.inputs.max_new_tokens,
+            output_tokens=self._output_tokens,
+            reason=reason,
+        )
 
     def publish_token(self, token_id: int) -> bool:
         """Worker publication. Return false when output must stop."""
@@ -230,19 +266,19 @@ class GenerationRequest:
                     terminal = GenerationCancelled(
                         self.request_id, stamp, self._output_tokens, reason
                     )
-            self._transition(terminal.state)
+            outcome: FinishReason | ErrorCode
+            if isinstance(terminal, GenerationCompleted):
+                outcome = terminal.finish_reason
+            elif isinstance(terminal, GenerationCancelled):
+                outcome = terminal.reason
+            else:
+                outcome = terminal.error.code
+            self._transition(terminal.state, outcome)
             self._terminal = terminal
             self._work_ready = None
             if self._measurements is not None:
                 timing = self._timing()
                 assert timing is not None
-                outcome: FinishReason | ErrorCode
-                if isinstance(terminal, GenerationCompleted):
-                    outcome = terminal.finish_reason
-                elif isinstance(terminal, GenerationCancelled):
-                    outcome = terminal.reason
-                else:
-                    outcome = terminal.error.code
                 self._measurements.finish(timing, self._output_tokens, terminal.state, outcome)
                 self._measurements = None
             if not isinstance(terminal, GenerationCompleted):
