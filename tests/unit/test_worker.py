@@ -21,8 +21,10 @@ from pagedcore.engine_types import (
     RequestId,
     RequestState,
     RequestTiming,
+    TransportStatus,
 )
 from pagedcore.kv_cache import KVAllocator, KVStateError
+from pagedcore.measurements import analyze_internal_timing
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
 from pagedcore.worker import WorkerIteration, WorkerTerminationRequired
 
@@ -164,6 +166,75 @@ async def test_live_worker_timing_and_ownership(monkeypatch: pytest.MonkeyPatch)
     assert cleaned.outcomes == finished.outcomes
     assert cleaned.generation == finished.generation
     assert generating.capacity.active_slots == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["pending", "prefill", "decode"])
+async def test_transport_can_terminate_before_worker_generation(
+    monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    now_ns = 10_000_000
+    monkeypatch.setattr(requests_module, "monotonic_ns", lambda: now_ns)
+    config = PagedCoreConfig()
+    model = FakeModel()
+    worker, pending, _, _ = make_worker(config, model)
+    request = make_request(config, "early-disconnect")
+    assert pending.try_enqueue(request)
+    token_times = ()
+    if stage != "pending":
+        now_ns = 20_000_000
+        if stage == "prefill":
+
+            def disconnect_during_prefill(request, allocator):
+                nonlocal now_ns
+                now_ns = 30_000_000
+                request.finish_transport(
+                    TransportStatus.DISCONNECTED,
+                    None,
+                    cancel_reason=ErrorCode.CLIENT_DISCONNECTED,
+                )
+                timing = request.timing
+                assert timing.generation_terminal is None
+                assert analyze_internal_timing(timing, ()).generation_seconds is None
+                now_ns = 40_000_000
+                return 5
+
+            monkeypatch.setattr(model, "prefill", disconnect_during_prefill)
+            worker.run_once()
+        else:
+            worker.run_once()
+            events = [await request.next_token() for _ in range(request.output_tokens)]
+            assert all(event is not None for event in events)
+            token_times = tuple(event.published_at for event in events)
+            assert token_times == (20_000_000, 20_000_000)
+
+    if stage != "prefill":
+        now_ns = 30_000_000
+        request.finish_transport(
+            TransportStatus.DISCONNECTED,
+            None,
+            cancel_reason=ErrorCode.CLIENT_DISCONNECTED,
+        )
+        timing = request.timing
+        assert timing is not None and timing.generation_terminal is None
+        assert analyze_internal_timing(timing, token_times).generation_seconds is None
+
+    now_ns = 40_000_000
+    worker.run_once()
+    terminal = await request.wait_terminal()
+    timing = request.timing
+    assert timing is not None
+    assert isinstance(terminal, GenerationCancelled)
+    assert terminal.reason is ErrorCode.CLIENT_DISCONNECTED
+    assert timing.generation_terminal == terminal.terminal_at == 40_000_000
+    assert timing.transport_terminal == 30_000_000
+    assert timing.admission == (None if stage == "pending" else 20_000_000)
+    assert timing.first_token == timing.last_token == (20_000_000 if stage == "decode" else None)
+    result = analyze_internal_timing(timing, token_times)
+    assert result.generation_seconds == 0.03
+    assert result.stream_seconds == 0.02
+    worker.run_once()
+    assert worker.metrics_snapshot().capacity == CapacityCounts(4, 4, 0, 0, 0, 0)
 
 
 @pytest.mark.asyncio

@@ -16,20 +16,25 @@ from httpx import ASGITransport, AsyncClient
 from tokenizers import Tokenizer, decoders, models
 from transformers import PreTrainedTokenizerFast
 
+from pagedcore import requests as requests_module
 from pagedcore import service
 from pagedcore.engine_types import (
     CapacityCounts,
+    EngineError,
     ErrorCode,
+    FinishReason,
     GenerationCancelled,
     GenerationCompleted,
     GenerationFailed,
     MonotonicTimestamp,
     RequestId,
     RequestState,
+    RequestTiming,
     TransportStatus,
 )
 from pagedcore.kv_cache import KVAllocator, KVStateError
-from pagedcore.requests import GenerationRequest, RequestInput
+from pagedcore.measurements import analyze_internal_timing
+from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
 from pagedcore.worker import WorkerTerminationRequired
 
 pytestmark = pytest.mark.service
@@ -111,6 +116,98 @@ def parse_sse(response):
         frames.append((event.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
     assert len({payload["request_id"] for _, payload in frames}) == bool(frames)
     return frames
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", [0, 9_000_000_000_000_000])
+@pytest.mark.parametrize("delivery_failure", [False, True])
+@pytest.mark.parametrize("outcome", ["length", "zero_eos", "worker_failure"])
+async def test_stream_measurements_use_server_clock_and_preserve_generation(
+    streaming_tokenizer, monkeypatch, origin, delivery_failure, outcome
+):
+    now_ns = origin + 1_000_000
+    monkeypatch.setattr(requests_module, "monotonic_ns", lambda: now_ns)
+    config = service.load_config()
+    request = GenerationRequest(
+        RequestInput(RequestId("timed-stream"), MonotonicTimestamp(now_ns), (1,), 1, False),
+        config,
+    )
+    assert request.timing is None
+    pending = PendingRequests(config)
+    now_ns = origin + 10_000_000
+    assert pending.try_enqueue(request)
+    now_ns = origin + 20_000_000
+    assert ActiveRequests(config).add(request)
+    assert pending.pop() is request
+    assert request.start_prefill()
+    token_times = ()
+    if outcome != "zero_eos":
+        now_ns = origin + 30_000_000
+        assert request.publish_token(4)  # Incomplete UTF-8 produces an empty text delta.
+        token_times = (MonotonicTimestamp(now_ns),)
+    now_ns = origin + 40_000_000
+    result = {
+        "length": FinishReason.LENGTH,
+        "zero_eos": FinishReason.EOS,
+        "worker_failure": EngineError(ErrorCode.WORKER_FAILURE, "Generation failed."),
+    }[outcome]
+    terminal = request.finish(result)
+    metrics = pending.metrics_snapshot(CapacityCounts(0, 0, 0, 0, 0, 0))
+    assert request.timing == RequestTiming(
+        MonotonicTimestamp(origin + 10_000_000),
+        MonotonicTimestamp(origin + 20_000_000),
+        token_times[0] if token_times else None,
+        token_times[-1] if token_times else None,
+        terminal.terminal_at,
+    )
+    sent = []
+
+    async def send(message):
+        nonlocal now_ns
+        now_ns = origin + 80_000_000
+        body = message.get("body", b"")
+        if delivery_failure and body.startswith((b"event: done\n", b"event: error\n")):
+            raise BrokenPipeError
+        sent.append(message)
+
+    await asyncio.wait_for(
+        service._GenerationResponse(request, streaming_tokenizer, 1)({}, asyncio.Queue().get, send),
+        timeout=2,
+    )
+    transport = request.transport_terminal
+    assert transport.terminal_at == origin + 80_000_000
+    assert transport.status is (
+        TransportStatus.DISCONNECTED if delivery_failure else TransportStatus.CLOSED
+    )
+    assert transport.error is None
+    assert request.cancellation_reason is None
+    assert await request.wait_terminal() is terminal
+    assert request.finish(FinishReason.EOS) is terminal
+    request.finish_transport(TransportStatus.FAILED, None)
+    assert request.transport_terminal is transport
+    assert pending.metrics_snapshot(CapacityCounts(0, 0, 0, 0, 0, 0)) == metrics
+    timing = request.timing
+    assert timing.generation_terminal == origin + 40_000_000
+    latencies = analyze_internal_timing(timing, token_times)
+    assert latencies.generation_seconds == 0.03
+    assert latencies.stream_seconds == 0.07
+    assert latencies.ttft_seconds == (None if outcome == "zero_eos" else 0.02)
+    assert terminal.state is (
+        RequestState.FAILED if outcome == "worker_failure" else RequestState.COMPLETED
+    )
+    if outcome == "worker_failure":
+        assert terminal.error.code is ErrorCode.WORKER_FAILURE
+    else:
+        assert terminal.finish_reason is result
+    if not delivery_failure:
+        bodies = b"".join(message.get("body", b"") for message in sent)
+        if outcome == "worker_failure":
+            assert b"event: error\n" in bodies and b"event: done\n" not in bodies
+        else:
+            assert b"event: done\n" in bodies
+            assert bodies.count(b"event: token\n") == len(token_times)
+            if token_times:
+                assert b'"text_delta":""' in bodies
 
 
 async def post_generation(app, receive, send):
