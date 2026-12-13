@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 13, 2026. **The next implementation gate is P8.3, metric-definition validation.**
+Updated December 13, 2026. **The next implementation gate is P8.4, bounds and privacy verification.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -64,7 +64,15 @@ for the exact replay notebook and the command to package changed source.
 - **P8.1** is complete with CPU evidence for content-free JSON lifecycle logs.
 - **P8.2** has CPU controlled-clock coverage for existing monotonic timestamps
   and independent generation/delivery outcomes. Runtime behavior is unchanged.
-- **P8.3** will validate metric definitions, synthetic arithmetic and undefined cases.
+- **P8.3** has December 13 CPU evidence on the working tree based on `040e02a`.
+  [Synthetic timing tests](../tests/unit/test_measurements.py) check TTFT, pooled model-token
+  ITL, per-request TPOT, generation and stream latency, and terminal overhead.
+  [Synthetic service snapshots](../tests/service/test_lifespan.py) verify all four KV
+  ratios and empty latency summaries through `/metrics`. The throughput reference fixture
+  includes scheduled arrival, dispatch lag, rejection, and timeout drain, with only
+  completed requests contributing to the rates. All 1,009 routine non-GPU tests, Ruff,
+  formatting, strict mypy, and diff checks passed. Live throughput and the benchmark
+  analyzer remain Phase 10 work.
   Independent model coverage, held-out quality, benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)

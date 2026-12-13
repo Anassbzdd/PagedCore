@@ -33,7 +33,7 @@ from pagedcore.engine_types import (
     TransportStatus,
 )
 from pagedcore.kv_cache import KVAllocator, KVStateError
-from pagedcore.measurements import analyze_internal_timing
+from pagedcore.measurements import WorkerMeasurements, analyze_internal_timing
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
 from pagedcore.worker import WorkerTerminationRequired
 
@@ -342,6 +342,41 @@ async def test_generation_failure_or_cancellation_never_sends_done(streaming_tok
         [(event, payload)] = frames
         assert event == "error"
         assert payload["error"] == {"code": "worker_failure", "message": "Generation failed."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capacity, ratios",
+    [
+        (None, (0.0, 0.0, 0.0, 0.0)),
+        (CapacityCounts(8, 8, 0, 4, 1, 0), (0.0, 0.5, 0.0, 0.0)),
+        (CapacityCounts(8, 6, 2, 4, 1, 17), (0.25, 0.5, 0.53125, 0.1328125)),
+    ],
+    ids=["uninitialized", "reserved-before-allocation", "partially-filled"],
+)
+async def test_metrics_definitions_with_synthetic_capacity(capacity, ratios):
+    app = service.create_app()
+    if capacity is not None:
+        snapshot = WorkerMeasurements().snapshot(0, capacity)
+        app.state.runtime = Mock(config=service.load_config())
+        app.state.runtime.worker.metrics_snapshot.return_value = snapshot
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/metrics")
+
+    assert response.status_code == 200
+    metrics = response.json()
+    kv = metrics["kv_cache"]
+    assert (
+        kv["block_occupancy"],
+        kv["reservation_ratio"],
+        kv["slot_fill"],
+        kv["effective_pool_fill"],
+    ) == ratios
+    empty_summary = dict(count=0, total_ns=0, mean_ns=None, p50_ns=None, p95_ns=None, p99_ns=None)
+    assert metrics["latency"] == {
+        name: empty_summary for name in ("ttft", "itl", "tpot", "generation")
+    }
 
 
 @pytest.mark.asyncio
