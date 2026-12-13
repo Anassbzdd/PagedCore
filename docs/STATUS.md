@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 13, 2026. **The next implementation gate is P8.5, graceful and forced shutdown verification.**
+Updated December 13, 2026. **The next implementation gate is P8.6, worst-case workspace validation on T4.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -21,7 +21,7 @@ reported score differences.
 | Worker failure handling | December 5 [CPU fault tests](../tests/unit/test_worker.py) on the working tree based on `0bbd02f` cover prefill, decode, publication and cleanup. They check release exactly once after recovery and readiness loss without further KV cleanup after unsafe faults. The focused suite passed 148 tests and the routine non-GPU suite passed 886. Ruff and strict mypy passed. The CUDA fault was simulated. The Windows test run used an in-process asyncio wakeup because the default loop could not open its loopback socket. |
 | Worker instrumentation | December 5 [CPU evidence](../results/validation/2026-12-05-p6.9-cpu.json) on the working tree based on `df0fc38` verifies lifecycle timestamps, latency summaries, outcome counts, and ownership through cleanup. The focused suite passed 171 tests and the routine non-GPU suite passed 891. Ruff and strict mypy passed. Worker timing has no T4 validation. |
 | Cooperative worker stop | December 6 [CPU worker and request tests](../tests/unit/test_worker.py) cover idle wakeup, stop during prefill/decode, reservation rollback, and zero ownership after join. All 61 passed on the P7.1 working tree after restoring queue methods dropped in `e79d88f`. |
-| App lifespan and shutdown | December 6 [CPU lifespan tests](../tests/service/test_lifespan.py) on the working tree based on `e79d88f` verify initialization-gated readiness, queued and active cancellation with zero ownership after join, and a separate stuck-process test. The stuck service reports failed graceful shutdown after ten seconds and retains live ownership until the parent terminates it. The routine non-GPU suite passed 899 tests. T4 service startup and shutdown remain open. |
+| App lifespan and shutdown | December 13 [CPU lifespan tests](../tests/service/test_lifespan.py) verify shutdown with pending/active work, an in-flight tokenizer job, and a blocked SSE token send. Cooperative exit leaves zero worker ownership, drains tokenizer jobs, and detaches the runtime. The separate spawned-process test records failed graceful waiting and external termination as distinct outcomes; it confirms live ownership was not released before the parent kills the child. All 77 service tests and 1,015 routine non-GPU tests passed; Ruff, formatting, and strict mypy passed. This is CPU evidence; T4 service startup and shutdown remain open. |
 | Bounded preprocessing | December 7 [CPU service tests](../tests/service/test_preprocessing.py) verify streamed body limits, strict fields, context and KV checks, pending rejection, and slot retention until cancelled tokenization exits. The P7.2 non-GPU suite passed 941 tests. |
 | Pre-stream HTTP errors | December 7 [CPU HTTP tests](../tests/service/test_preprocessing.py) verify all seven rejection codes, their HTTP statuses and JSON envelopes. The P7.3 non-GPU suite passed 949 tests. |
 | SSE framing and completion | December 7 [CPU HTTP tests](../tests/service/test_lifespan.py) cover indexed token frames, empty deltas, byte fallback, the final text flush, zero-token EOS, and failure or cancellation without a successful `done` event. The routine non-GPU suite passed 954 tests. |
@@ -46,6 +46,9 @@ paging-suite evidence. See [retaining a new run](../results/README.md#retaining-
 for the exact replay notebook and the command to package changed source.
 
 ## Next implementation gate
+
+- **P8.5** is complete with December 13 CPU evidence. [Lifespan tests](../tests/service/test_lifespan.py) cover pending/active cleanup, shutdown waiting for preprocessing, cancellation of a blocked token send, and process escalation. Normal exit is checked for zero worker ownership and drained tokenizer jobs. The stuck subprocess records its graceful wait and external termination separately and verifies it remains alive with live resources after graceful waiting fails; the parent then terminates it. Forced termination is not counted as successful graceful cleanup. All 77 service tests, 1,015 routine non-GPU tests, Ruff, formatting, and strict mypy passed. T4 shutdown remains unvalidated.
+- **P8.6** remains open. The [workspace runner](../scripts/check_paged_workspace.py) and [Kaggle notebook builder](../scripts/build_numerical_notebook.py) now include 32 active requests at the maximum 1,792-token prompt plus 256-token output, with a resident-history prefill and all 255 decode steps. The existing 2,047-token prompt prefill remains a separate larger-workspace control. T4 execution is pending: this Windows host has no CUDA device, and the Kaggle notebook upload is blocked by the browser extension's file-access permission. The historical P5.7 run does not substitute for this gate. No margin or capacity change is justified without current T4 measurements.
 
 - **P5.6** compares full paged and contiguous-reference generation for single
   and multiple requests, reused pages, end-of-sequence stopping and the output

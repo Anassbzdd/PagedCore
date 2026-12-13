@@ -101,6 +101,13 @@ enable Internet and a T4, then choose **Run All** and download the
   histories remain resident. One real weight projection seeds the histories
   for these memory workloads. PyTorch reports allocator peaks, and
   device-free memory samples are taken at synchronized boundaries.
+- `maximum-output.json` exercises 32 active requests with a 1,792-token prompt
+  and 256-token output. It measures the last prefill while 31 histories are
+  resident, then all 255 decode steps through 2,047 cached tokens. The report
+  includes reservation and ownership checks, allocator retries/OOMs, stable
+  pool storage, and peak memory against the configured 1,536 MiB workspace
+  margin. This covers the maximum output request separately from the larger
+  2,047-token prefill control in `workspace.json`.
 - `reuse.json` checks that an old read is still pending after a new write
   has been queued for the same physical page. It also checks old and new
   page data against separate baselines and rejects a foreign-stream release.
@@ -110,7 +117,7 @@ enable Internet and a T4, then choose **Run All** and download the
   validation driver's abort path. Serving worker failure handling has a
   separate lifecycle gate.
 
-The summary requires all three checks. Review the memory peaks, allocator
+The summary requires all four checks. Review the memory peaks, allocator
 counters, ordering observations and GPU/source identity before updating P5.7.
 
 ## Cleanup boundary

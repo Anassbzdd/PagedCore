@@ -1187,6 +1187,123 @@ async def test_readiness_follows_initialization_and_worker_shutdown(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_shutdown_waits_for_preprocessing_before_releasing_runtime(monkeypatch):
+    entered = Event()
+    resume = Event()
+    tokenizer = Mock()
+    model = SimpleNamespace(prefill=lambda *_: 3)
+
+    def tokenize(_tokenizer, _prompt):
+        entered.set()
+        assert resume.wait(10)
+        return (1,)
+
+    monkeypatch.setenv("PAGEDCORE_SHUTDOWN_TIMEOUT_SECONDS", "5")
+    monkeypatch.setattr(service, "_tokenize_prompt", tokenize)
+    with fake_runtime(model) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = tokenizer
+        app = service.create_app()
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        runtime = app.state.runtime
+        incoming = asyncio.Queue()
+        incoming.put_nowait(
+            {"type": "http.request", "body": b'{"prompt":"prompt","max_new_tokens":1}'}
+        )
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        request_task = asyncio.create_task(post_generation(app, incoming.get, send))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert runtime.preprocessing_in_use == 1
+            shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
+            async with asyncio.timeout(5):
+                while runtime.worker.is_ready:
+                    await asyncio.sleep(0.001)
+            assert not shutdown.done()
+            assert runtime.worker.metrics_snapshot().capacity == CapacityCounts(2, 2, 0, 0, 0, 0)
+            resume.set()
+            await asyncio.wait_for(request_task, 5)
+            await asyncio.wait_for(shutdown, 5)
+        finally:
+            resume.set()
+            if not request_task.done():
+                request_task.cancel()
+            await asyncio.gather(request_task, return_exceptions=True)
+
+        assert app.state.runtime is None
+        assert runtime.preprocessing_in_use == 0
+        assert not runtime.tokenizer_jobs
+        assert runtime.worker.metrics_snapshot().capacity == CapacityCounts(2, 2, 0, 0, 0, 0)
+        assert sent[0]["status"] == 503
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_active_request_with_blocked_send(streaming_tokenizer, monkeypatch):
+    monkeypatch.setenv("PAGEDCORE_STREAM_WRITE_TIMEOUT_SECONDS", "30")
+    entered = Event()
+    resume = Event()
+    model = Mock()
+    model.prefill.return_value = 3
+    decode_calls = 0
+
+    def decode(_requests, _tokens, _allocator):
+        nonlocal decode_calls
+        decode_calls += 1
+        if decode_calls == 1:
+            return (4,)
+        entered.set()
+        assert resume.wait(10)
+        return (5,)
+
+    model.decode.side_effect = decode
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "http.request", "body": b'{"prompt":"prompt","max_new_tokens":3}'})
+    writing = asyncio.Event()
+    write_cancelled = asyncio.Event()
+
+    async def send(message):
+        if message.get("body", b"").startswith(b"event: token\n"):
+            writing.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                write_cancelled.set()
+                raise
+
+    with fake_runtime(model) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app()
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        runtime = app.state.runtime
+        response = asyncio.create_task(post_generation(app, incoming.get, send))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            await asyncio.wait_for(writing.wait(), 5)
+            shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
+            async with asyncio.timeout(5):
+                while runtime.worker.is_ready:
+                    await asyncio.sleep(0.001)
+            resume.set()
+            await asyncio.wait_for(response, 5)
+            await asyncio.wait_for(shutdown, 5)
+        finally:
+            resume.set()
+            if not response.done():
+                response.cancel()
+            await asyncio.gather(response, return_exceptions=True)
+
+        assert write_cancelled.is_set()
+        assert runtime.worker.metrics_snapshot().capacity == CapacityCounts(2, 2, 0, 0, 0, 0)
+        assert runtime.streams_in_use == 0
+        assert app.state.runtime is None
+
+
+@pytest.mark.asyncio
 async def test_failed_initialization_never_publishes_readiness():
     entered = Event()
     resume = Event()
@@ -1269,6 +1386,9 @@ def test_stuck_worker_requires_external_process_termination(record_property):
             child.join(timeout=5)
             record_property("graceful_wait_seconds", elapsed)
             record_property("external_termination_seconds", monotonic() - started)
+            record_property("shutdown_outcome", "graceful_wait_failed")
+            record_property("escalation", "external_process_termination")
+            record_property("live_resource_cleanup_claimed", False)
             assert child.exitcode not in (0, None)
         finally:
             if child.is_alive():

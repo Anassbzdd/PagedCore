@@ -38,6 +38,7 @@ ACCURACY_RUN = r"""
 
 WORKSPACE_RUN = r"""
     required_cases = {"workspace": (0, "passed"), "reuse": (0, "passed"),
+                      "maximum-output": (0, "passed"),
                       "unsafe-boundary": (42, "injected_unsafe_boundary")}
     outcomes = {}
     for case, (expected_exit, expected_status) in required_cases.items():
@@ -48,6 +49,21 @@ WORKSPACE_RUN = r"""
         outcomes[case] = (
             commands[-1]["returncode"] == expected_exit and report.get("status") == expected_status
         )
+        if case == "maximum-output":
+            request_case = report.get("request_case", {})
+            runs = report.get("runs", [])
+            outcomes[case] = (
+                outcomes[case]
+                and request_case.get("prompt_tokens") == 1792
+                and request_case.get("max_new_tokens") == 256
+                and request_case.get("max_active_sequences") == 32
+                and request_case.get("cached_tokens_at_output_limit") == 2047
+                and len(runs) == 2
+                and all(run.get("passed") is True for run in runs)
+                and report.get("final_capacity", {}).get("active_slots") == 0
+                and report.get("final_capacity", {}).get("owned_blocks") == 0
+                and report.get("final_capacity", {}).get("reserved_blocks") == 0
+            )
         if case == "unsafe-boundary":
             outcomes[case] = (
                 outcomes[case]
@@ -434,6 +450,11 @@ The notebook embeds the project source and installs the locked dependencies.
 - **Workspace** uses the configured 8,192 MiB pool. It runs real paged decode
   for 32 requests at a page boundary and near 2,048 tokens. It then runs a
   2,047-token prefill while the other 31 requests keep their cached history.
+- **Maximum request** runs the supported 1,792-token prompt plus 256-token
+  output at 32 active sequences, measuring the last prefill with 31 resident
+  histories and all 255 subsequent paged decode steps. It checks the final
+  2,047 cached positions, the 1,536 MiB workspace margin, zero allocator OOMs
+  or retries, stable pool storage, and zero ownership after cleanup.
 - **Reuse** makes two requests share the same physical page in sequence. The
   new write is queued while an old read is pending, then the test checks both
   decoded results and both versions of the page.

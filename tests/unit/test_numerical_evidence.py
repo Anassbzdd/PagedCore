@@ -316,6 +316,8 @@ def test_notebook_source_identity_and_archive_survive_setup_failure(
     if mode == "workspace":
         assert "scripts.check_paged_workspace" in code
         assert "workspace-summary.json" in code
+        assert "maximum-output" in code
+        assert 'request_case.get("max_new_tokens") == 256' in code
         assert "injected_unsafe_boundary" in code
         assert "scripts.export_paged_accuracy" not in code
     if two_token:

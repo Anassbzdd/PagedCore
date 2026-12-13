@@ -173,6 +173,131 @@ def _workspace(weights: TinyLlamaWeights, report: dict[str, Any]) -> bool:
     )
 
 
+def _maximum_output(weights: TinyLlamaWeights, report: dict[str, Any]) -> bool:
+    """Measure the longest request at the full active limit, including its decode tail."""
+    config = PagedCoreConfig()
+    prompt_tokens = config.context_limit - config.max_new_tokens
+    cached_tokens = prompt_tokens + config.max_new_tokens - 1
+    blocks_per_request = (cached_tokens + config.block_tokens - 1) // config.block_tokens
+    request_count = config.max_active_sequences
+    margin = config.workspace_margin_mib * 2**20
+    report["config"] = asdict(config)
+    report["request_case"] = {
+        "prompt_tokens": prompt_tokens,
+        "max_new_tokens": config.max_new_tokens,
+        "max_active_sequences": request_count,
+        "cached_tokens_at_output_limit": cached_tokens,
+        "blocks_per_request": blocks_per_request,
+        "ignore_eos": True,
+    }
+    torch.cuda.empty_cache()
+    weights_loaded = _sample("weights_loaded")
+    pool = allocate_kv_pool(config)
+    allocator = KVAllocator(pool)
+    pointer = pool.untyped_storage().data_ptr()
+    report["pool_bytes"] = pool.untyped_storage().nbytes()
+    pool_ready = _sample("pool_ready")
+    prompt = _prompt(prompt_tokens)
+    seed_key, seed_value = _project_prompt(prompt, weights)
+    host_seed = (seed_key.cpu(), seed_value.cpu())
+    del seed_key, seed_value
+    torch.cuda.empty_cache()
+
+    requests = tuple(RequestId(f"max-output-{index}") for index in range(request_count))
+    for request in requests[:-1]:
+        allocator.create(KVReservation(request, blocks_per_request))
+        key, value = (tensor.to("cuda:0") for tensor in host_seed)
+        allocator.append(request, key, value)
+        del key, value
+
+    newcomer = requests[-1]
+    allocator.create(KVReservation(newcomer, blocks_per_request))
+    before_prefill = allocator.capacity()
+    report["capacity_before_maximum_prefill"] = asdict(before_prefill)
+    prefill_record: dict[str, Any] = {
+        "case": "maximum_output_prefill_with_resident_histories",
+        "prompt_tokens": prompt_tokens,
+        "resident_sequences": request_count - 1,
+        "capacity_before": asdict(before_prefill),
+    }
+    report["runs"].append(prefill_record)
+    first_tokens: Tensor | None = None
+
+    def prefill_newcomer() -> Tensor:
+        nonlocal first_tokens
+        logits = prefill_paged(prompt, weights, allocator, newcomer)
+        first_tokens = logits[:, -1].argmax(dim=-1, keepdim=True)
+        return logits
+
+    _measure(prefill_record, margin, prefill_newcomer)
+    after_prefill = allocator.capacity()
+    prefill_record["capacity_after"] = asdict(after_prefill)
+    prefill_record["passed"] &= (
+        before_prefill.active_slots == request_count
+        and before_prefill.reserved_blocks == request_count * blocks_per_request
+        and after_prefill.live_cached_token_slots == request_count * prompt_tokens
+        and all(allocator.cached_length(request) == prompt_tokens for request in requests)
+        and prefill_record["logits_shape"] == [1, prompt_tokens, 32000]
+    )
+    if first_tokens is None:
+        raise RuntimeError("maximum-output prefill did not select its first output token")
+    decode_input_tokens = first_tokens
+
+    decode_before = allocator.capacity()
+    decode_record: dict[str, Any] = {
+        "case": "maximum_output_decode_at_active_limit",
+        "decode_steps": config.max_new_tokens - 1,
+        "output_tokens_including_prefill_selection": config.max_new_tokens,
+        "capacity_before": asdict(decode_before),
+    }
+    report["runs"].append(decode_record)
+
+    def decode_to_output_limit() -> Tensor:
+        token_ids = decode_input_tokens
+        logits: Tensor | None = None
+        for _ in range(config.max_new_tokens - 1):
+            logits = decode_paged(token_ids, weights, allocator, requests)
+            token_ids = logits[:, -1].argmax(dim=-1, keepdim=True)
+        if logits is None:
+            raise RuntimeError("maximum-output decode had no decode steps")
+        return logits
+
+    _measure(decode_record, margin, decode_to_output_limit)
+    after_decode = allocator.capacity()
+    decode_record["capacity_after"] = asdict(after_decode)
+    decode_record["passed"] &= (
+        after_decode.active_slots == request_count
+        and after_decode.live_cached_token_slots == request_count * cached_tokens
+        and after_decode.owned_blocks == request_count * blocks_per_request
+        and all(allocator.cached_length(request) == cached_tokens for request in requests)
+        and decode_record["logits_shape"] == [request_count, 1, 32000]
+    )
+
+    for request in requests:
+        allocator.release_all(request)
+    report["final_capacity"] = asdict(allocator.capacity())
+    report["stable_pool"] = pointer == pool.untyped_storage().data_ptr()
+    report["final_memory"] = _sample("after_releasing_all_requests")
+    initial = weights_loaded["allocator_stats"]
+    final = report["final_memory"]["allocator_stats"]
+    counters = {name: final[name] - initial[name] for name in ("num_alloc_retries", "num_ooms")}
+    report["allocator_counter_deltas"] = counters
+    growth = (
+        max(row["after_forward"]["peak_reserved_bytes"] for row in report["runs"])
+        - pool_ready["reserved_bytes"]
+    )
+    report["largest_reserved_increment_from_pool_bytes"] = growth
+    free_blocks = report["final_capacity"]["free_blocks"]
+    report["passed"] = (
+        all(row["passed"] for row in report["runs"])
+        and report["final_capacity"] == asdict(CapacityCounts(free_blocks, free_blocks, 0, 0, 0, 0))
+        and report["stable_pool"]
+        and growth <= margin
+        and not any(counters.values())
+    )
+    return report["passed"]
+
+
 def _reuse(weights: TinyLlamaWeights, report: dict[str, Any], *, inject_fault: bool) -> bool:
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -251,7 +376,7 @@ def _reuse(weights: TinyLlamaWeights, report: dict[str, Any], *, inject_fault: b
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("workspace", "reuse", "unsafe-boundary"))
+    parser.add_argument("case", choices=("workspace", "maximum-output", "reuse", "unsafe-boundary"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if (
@@ -283,6 +408,8 @@ def main() -> None:
             weights = load_weights()
             if args.case == "workspace":
                 passed = _workspace(weights, report)
+            elif args.case == "maximum-output":
+                passed = _maximum_output(weights, report)
             else:
                 passed = _reuse(weights, report, inject_fault=args.case == "unsafe-boundary")
             if passed and args.case != "unsafe-boundary":
