@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 13, 2026. **The next implementation gate is P8.4, bounds and privacy verification.**
+Updated December 13, 2026. **The next implementation gate is P8.5, graceful and forced shutdown verification.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -73,6 +73,16 @@ for the exact replay notebook and the command to package changed source.
   completed requests contributing to the rates. All 1,009 routine non-GPU tests, Ruff,
   formatting, strict mypy, and diff checks passed. Live throughput and the benchmark
   analyzer remain Phase 10 work.
+- **P8.4** has December 13 CPU evidence on the working tree based on `0709cb0`.
+  [Service stress tests](../tests/service/test_lifespan.py) verify fixed metric
+  cardinality and collection of finished requests across 96 mixed outcomes. They
+  also hold completed streams open after worker cleanup, test rejection at the HTTP
+  cap before body reads, and verify slot reuse after disconnect. [Ingress tests](../tests/service/test_preprocessing.py)
+  fill the four body or tokenizer slots, and the [mailbox test](../tests/unit/test_requests.py)
+  fills the default 32-event mailbox while the event loop is stalled. Tokenizer
+  exceptions on ingress and delivery use content-free errors. All 129 focused
+  tests and 1,013 routine non-GPU tests passed, along with Ruff, formatting,
+  strict mypy, and diff checks. T4 service and long-run memory evidence remain open.
   Independent model coverage, held-out quality, benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)

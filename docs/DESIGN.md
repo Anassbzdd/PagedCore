@@ -252,6 +252,14 @@ The terminal signal is separate from the token queue. Therefore, even if the tok
 
 Resolve one generation terminal outcome exactly once. Successful completion drains accepted tokens before `done` and the final text flush. Cancellation/failure can discard remaining tokens and never emits `done`. A separate stream supervisor watches disconnect/terminal cancellation while transport writes are pending; it cancels a stalled send rather than waiting for the generator to resume. Each send has the configured ten-second deadline. A delivery failure after generation completed does not rewrite the generation outcome or release resources twice; record it separately as a transport failure.
 
+The event loop owns a generation handler/stream count capped at preprocessing plus
+pending plus active capacity. The HTTP handler takes a slot before reading the body,
+releases it on pre-stream failure, or hands it to the response until send, disconnect,
+and terminal tasks are joined and the event generator closes. Worker cleanup can
+release KV and admit another request while a completed stream still holds its HTTP slot.
+Each stream has at most one write in flight and retains at most the requested number of
+output token IDs for incremental rendering.
+
 ## KV layout and invariants
 
 Use one preallocated FP16 GPU tensor conceptually shaped:

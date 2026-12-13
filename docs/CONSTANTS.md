@@ -134,9 +134,10 @@ Error codes are lowercase `snake_case` strings and are part of the API contract.
 | `422` maximum KV demand cannot fit an idle pool | `kv_capacity_exceeded` |
 | `429` pending queue is full | `pending_queue_full` |
 | `429` preprocessing capacity is exhausted | `preprocessing_capacity_exceeded` |
+| `429` generation handler and stream capacity is exhausted | `stream_capacity_exceeded` |
 | `503` model or service is unavailable | `model_unavailable` |
 | Stream cancelled because mailbox is full or transport write times out | `slow_consumer` |
-| Stream failed because the model worker failed | `worker_failure` |
+| Stream failed because the model worker or output rendering failed | `worker_failure` |
 | Stream closed during graceful shutdown | `server_shutdown` |
 | Internal cancellation after client disconnect | `client_disconnected` |
 

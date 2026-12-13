@@ -1,11 +1,14 @@
 import asyncio
+import gc
 import json
 import logging
 import multiprocessing
 import socket
+import weakref
 from contextlib import contextmanager
 from threading import Event, current_thread
 from time import monotonic, monotonic_ns
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -232,6 +235,186 @@ async def wait_for_capacity(client, *, active, pending):
             if (metrics["active_sequences"], metrics["pending_requests"]) == (active, pending):
                 return metrics
             await asyncio.sleep(0.001)
+
+
+@pytest.mark.asyncio
+async def test_completed_streams_keep_bounded_transport_slots(streaming_tokenizer):
+    config = service.PagedCoreConfig(
+        max_preprocessing_requests=1, max_pending_requests=1, max_active_sequences=1
+    )
+    model = SimpleNamespace(prefill=lambda *_: 3)
+    blocked_streams = []
+    sending = set()
+
+    async def start_blocked_stream(app):
+        inbound = asyncio.Queue()
+        inbound.put_nowait(
+            {"type": "http.request", "body": b'{"prompt":"prompt","max_new_tokens":1}'}
+        )
+        writing_done = asyncio.Event()
+        never = asyncio.Event()
+
+        async def send(message):
+            assert inbound not in sending
+            if message.get("body", b"").startswith(b"event: done\n"):
+                sending.add(inbound)
+                writing_done.set()
+                try:
+                    await never.wait()
+                finally:
+                    sending.remove(inbound)
+
+        response = asyncio.create_task(post_generation(app, inbound.get, send))
+        blocked_streams.append((inbound, response))
+        await asyncio.wait_for(writing_done.wait(), 5)
+
+    with fake_runtime(model) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app(config)
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            try:
+                for _ in range(3):
+                    await start_blocked_stream(app)
+                    await wait_for_capacity(client, active=0, pending=0)
+                assert len(sending) == 3
+                blocked_receive = Mock(side_effect=AssertionError("Overflow read a body"))
+                messages = []
+
+                async def send_rejection(message):
+                    messages.append(message)
+
+                overflow = 16
+                for _ in range(overflow):
+                    await asyncio.wait_for(post_generation(app, blocked_receive, send_rejection), 5)
+                blocked_receive.assert_not_called()
+                assert len(messages) == 2 * overflow
+                assert all(message["status"] == 429 for message in messages[::2])
+                assert all(
+                    json.loads(message["body"])["error"]["code"] == "stream_capacity_exceeded"
+                    for message in messages[1::2]
+                )
+                assert len(sending) == 3
+
+                inbound, response = blocked_streams[0]
+                inbound.put_nowait({"type": "http.disconnect"})
+                await asyncio.wait_for(response, 5)
+                peer = await client.post(
+                    "/v1/generate", json={"prompt": "prompt", "max_new_tokens": 1}
+                )
+                assert [event for event, _ in parse_sse(peer)] == ["token", "done"]
+                assert len(sending) == 2
+            finally:
+                for _, response in blocked_streams:
+                    response.cancel()
+                await asyncio.gather(
+                    *(response for _, response in blocked_streams), return_exceptions=True
+                )
+            assert not sending
+            assert app.state.runtime.streams_in_use == 0
+            final = await wait_for_capacity(client, active=0, pending=0)
+            assert final["completed_requests"] == 4
+            assert final["rejected_requests"] == overflow
+
+
+@pytest.mark.asyncio
+async def test_request_churn_does_not_retain_requests_or_expand_metrics(
+    streaming_tokenizer, caplog, monkeypatch
+):
+    references = []
+
+    def prefill(request, _allocator):
+        references.append(weakref.ref(request))
+        match len(references) % 3:
+            case 0:
+                return 2
+            case 1:
+                return 3
+            case _:
+                raise RuntimeError("private-model-diagnostic")
+
+    logger = logging.getLogger("pagedcore.lifecycle")
+    caplog.set_level(logging.INFO, logger=logger.name)
+    with fake_runtime(SimpleNamespace(prefill=prefill)) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app()
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            monkeypatch.setattr(logger, "propagate", True)
+            sizes = []
+            for count in (3, 96):
+                for _ in range(count - len(references)):
+                    response = await client.post(
+                        "/v1/generate",
+                        json={"prompt": "private-prompt", "max_new_tokens": 1},
+                        headers={"authorization": "Bearer private-credential"},
+                    )
+                    assert response.status_code == 200
+                metrics = await wait_for_capacity(client, active=0, pending=0)
+                sizes.append(len(json.dumps(metrics)))
+                assert metrics["accepted_requests"] == count
+                assert metrics["completed_requests"] == 2 * count // 3
+                assert metrics["emitted_tokens"] == metrics["failed_requests"] == count // 3
+                assert metrics["latency"]["generation"]["count"] == count
+                assert {
+                    (row["state"], row["reason"], row["count"]) for row in metrics["outcomes"]
+                } == {
+                    ("completed", "length", count // 3),
+                    ("completed", "eos", count // 3),
+                    ("failed", "worker_failure", count // 3),
+                }
+                assert metrics["kv_cache"]["reserved_blocks"] == 0
+                gc.collect()
+                assert all(reference() is None for reference in references)
+
+    # Integer counters and durations can gain digits without growing label cardinality.
+    assert sizes[1] < sizes[0] + 128
+    assert "Hello" not in json.dumps(metrics) + caplog.text
+    assert "private-" not in json.dumps(metrics) + caplog.text
+    assert "token_id" not in json.dumps(metrics) + caplog.text
+    assert "request_id" not in json.dumps(metrics)
+
+
+@pytest.mark.asyncio
+async def test_rendering_failure_closes_delivery_without_exposing_tokenizer_error(
+    streaming_tokenizer, caplog, monkeypatch
+):
+    def decode(*_args, **_kwargs):
+        raise RuntimeError("private-rendering-diagnostic")
+
+    monkeypatch.setattr(streaming_tokenizer, "decode", decode)
+    logger = logging.getLogger("pagedcore.lifecycle")
+    caplog.set_level(logging.INFO, logger=logger.name)
+    with fake_runtime(SimpleNamespace(prefill=lambda *_: 3)) as (_, load_tokenizer, *_):
+        load_tokenizer.return_value = streaming_tokenizer
+        app = service.create_app()
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        ):
+            monkeypatch.setattr(logger, "propagate", True)
+            response = await client.post(
+                "/v1/generate", json={"prompt": "prompt", "max_new_tokens": 1}
+            )
+            [(event, payload)] = parse_sse(response)
+            metrics = await wait_for_capacity(client, active=0, pending=0)
+    assert event == "error"
+    assert payload["error"] == {"code": "worker_failure", "message": "Generation failed."}
+    assert "private-rendering-diagnostic" not in response.text + caplog.text
+    assert metrics["completed_requests"] == 1
+    assert metrics["failed_requests"] == 0
+    assert any(
+        event["event"] == "transport_terminal"
+        and event["state"] == "failed"
+        and event["reason"] == "worker_failure"
+        for event in (
+            json.loads(record.message) for record in caplog.records if record.name == logger.name
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -586,6 +769,7 @@ async def test_blocked_write_is_supervised(streaming_tokenizer, monkeypatch, tri
                 while runtime.worker.metrics_snapshot().capacity.active_slots:
                     await asyncio.sleep(0.001)
             assert runtime.worker.metrics_snapshot().capacity == CapacityCounts(2, 2, 0, 0, 0, 0)
+            assert runtime.streams_in_use == 0
 
     assert releases == (
         [generation.request_id, frames[-1][1]["request_id"]]

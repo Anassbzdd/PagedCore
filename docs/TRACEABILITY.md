@@ -2,7 +2,7 @@
 
 This table maps [MVP acceptance criteria](SPEC.md#acceptance-criteria) to their
 implementation owners, current support and remaining evidence. The frozen paging criterion AC-04 now has complete T4 evidence; broader final acceptance remains open because independent model quality and service gates remain unfinished.
-The next implementation gate is [P8.4](STATUS.md#next-implementation-gate).
+The next implementation gate is [P8.5](STATUS.md#next-implementation-gate).
 Task IDs are defined in the public [phase map](VALIDATION_PLAN.md#build-order).
 A `pending` path names intended evidence, not a file that already exists.
 
@@ -35,6 +35,7 @@ evidence closes artifact delivery. Follow the
 | Operational endpoints | P7.6, P7.7 | [CPU ASGI tests](../tests/service/test_lifespan.py) cover liveness, readiness loss after an unsafe worker failure, bounded aggregate JSON, and live and released worker capacity |
 | Server CLI | P7.8 | [CPU CLI tests](../tests/unit/test_cli.py) cover resolved settings, validation, and nonzero exit on lifespan and bind failures. T4 startup remains pending |
 | Structured lifecycle logs | P8.1 | [CPU logging tests](../tests/unit/test_lifecycle_logging.py) and [service tests](../tests/service/) cover JSON state transitions, elapsed time and counts, stable reasons, pre-stream rejections, SSE ID correlation, separate transport outcomes, privacy and sink failure isolation. T4 service evidence remains pending |
+| Bounds and privacy under load | P8.4 | [CPU ASGI stress tests](../tests/service/test_lifespan.py) cover fixed metric cardinality, completed request collection, private data exclusion, and transport backpressure after worker cleanup. [Ingress tests](../tests/service/test_preprocessing.py) cover full body and tokenizer capacity, and [mailbox tests](../tests/unit/test_requests.py) cover the default queue bound and coalesced notification. Long-run process and device memory evidence remains pending |
 | Measurements and memory | P2.1, P3.7, P5.7, P6.9, P7.5, P8.2–P8.6 | [CPU worker tests](../tests/unit/test_worker.py) verify timing, aggregates, ownership snapshots and transport termination before worker cancellation. [CPU service fixtures](../tests/service/test_lifespan.py) verify monotonic timestamps, distinct generation and delivery outcomes, all four KV ratios and empty summaries. [Synthetic metric tests](../tests/unit/test_measurements.py) check timing arithmetic, undefined values, terminal overhead and reference throughput accounting. Service memory validation remains pending. [T4 workspace review](validation/2026-11-22-paged-workspace-t4-review.md) verifies paged/batched workspace for the tested defaults; T4 service timing remains unvalidated |
 | Comparable benchmarks and mechanism coverage | P10.1–P10.9, P11.1–P11.7 | Dispatch lag, granularity, terminal/deadline accounting, sampled memory and labeled mechanism experiments (pending) |
 

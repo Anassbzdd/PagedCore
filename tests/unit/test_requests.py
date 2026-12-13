@@ -48,8 +48,8 @@ def make_allocator(blocks: int) -> KVAllocator:
     return KVAllocator(torch.empty((22, 2, blocks, 16, 4, 64), dtype=torch.float16))
 
 
-def start_prefill(config: PagedCoreConfig) -> GenerationRequest:
-    request = make_request(config)
+def start_prefill(config: PagedCoreConfig, *, max_new_tokens: int = 8) -> GenerationRequest:
+    request = make_request(config, max_new_tokens=max_new_tokens)
     pending = PendingRequests(config)
     assert pending.try_enqueue(request)
     assert pending.pop() is request
@@ -268,14 +268,16 @@ async def test_admission_rolls_back_credits_if_cancellation_wins() -> None:
 
 @pytest.mark.asyncio
 async def test_stalled_loop_does_not_grow_mailbox_or_block_terminal_notification() -> None:
-    request = start_prefill(PagedCoreConfig(token_queue_size=2))
+    config = PagedCoreConfig()
+    request = start_prefill(config, max_new_tokens=config.max_new_tokens)
     loop = asyncio.get_running_loop()
 
     def generate() -> GenerationCancelled:
-        assert request.publish_token(3)
-        assert request.publish_token(4)
-        assert not request.publish_token(5)
-        assert not request.publish_token(6)
+        for token in range(config.token_queue_size):
+            assert request.publish_token(token)
+        for token in range(config.token_queue_size, config.max_new_tokens):
+            assert not request.publish_token(token)
+        assert request._tokens.qsize() == config.token_queue_size
         outcome = request.finish(FinishReason.LENGTH)
         assert isinstance(outcome, GenerationCancelled)
         return outcome
@@ -295,7 +297,7 @@ async def test_stalled_loop_does_not_grow_mailbox_or_block_terminal_notification
         assert notify.call_count == 1
         assert len(notify.call_args.args) == 1
     assert outcome.reason is ErrorCode.SLOW_CONSUMER
-    assert outcome.output_tokens == 2
+    assert outcome.output_tokens == config.token_queue_size
     assert await asyncio.wait_for(request.wait_terminal(), timeout=5) is outcome
     assert await asyncio.wait_for(request.next_token(), timeout=5) is None
 

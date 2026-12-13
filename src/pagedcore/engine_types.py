@@ -72,6 +72,7 @@ class ErrorCode(StrEnum):
     KV_CAPACITY_EXCEEDED = "kv_capacity_exceeded"
     PENDING_QUEUE_FULL = "pending_queue_full"
     PREPROCESSING_CAPACITY_EXCEEDED = "preprocessing_capacity_exceeded"
+    STREAM_CAPACITY_EXCEEDED = "stream_capacity_exceeded"
     MODEL_UNAVAILABLE = "model_unavailable"
     SLOW_CONSUMER = "slow_consumer"
     WORKER_FAILURE = "worker_failure"

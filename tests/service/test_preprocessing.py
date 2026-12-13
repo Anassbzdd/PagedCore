@@ -107,6 +107,7 @@ async def test_generate_returns_json_rejections_before_streaming(
     assert isinstance(payload["error"]["message"], str) and payload["error"]["message"]
     assert "private" not in response.text
     assert len(runtime.pending) == pending_before
+    assert runtime.streams_in_use == 0
     events = [
         json.loads(record.getMessage())
         for record in caplog.records
@@ -230,24 +231,59 @@ async def test_admission_can_close_during_tokenization(runtime):
     assert runtime.preprocessing_in_use == len(runtime.pending) == 0
 
 
-async def test_body_read_holds_a_slot_and_disconnect_releases_it(runtime):
-    entered = asyncio.Event()
+async def test_tokenizer_failure_returns_safe_rejection(runtime, caplog, monkeypatch):
+    logger = logging.getLogger("pagedcore.lifecycle")
+    monkeypatch.setattr(logger, "propagate", True)
+    caplog.set_level(logging.INFO, logger=logger.name)
+    runtime.tokenizer.encode.side_effect = RuntimeError("private-tokenizer-diagnostic")
+    app = service.create_app()
+    app.state.runtime = runtime
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/generate",
+            json={"prompt": "private-tokenizer-prompt"},
+            headers={"authorization": "Bearer private-tokenizer-credential"},
+        )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == ErrorCode.MODEL_UNAVAILABLE
+    assert "private-tokenizer" not in response.text + caplog.text
+    assert runtime.preprocessing_in_use == len(runtime.pending) == 0
+    assert not runtime.tokenizer_jobs
+
+
+async def test_full_ingress_rejects_excess_bodies_without_reading(runtime):
+    partial_body = b"x" * runtime.config.max_request_body_bytes
+    limit = runtime.config.max_preprocessing_requests
+    waiting = [asyncio.Event() for _ in range(limit)]
     disconnect = asyncio.Event()
 
-    async def receive():
-        entered.set()
+    async def receive(entered):
+        if not entered.is_set():
+            entered.set()
+            return {"type": "http.request", "body": partial_body, "more_body": True}
         await disconnect.wait()
         return {"type": "http.disconnect"}
 
-    request = incoming(runtime, b"")
-    reading = asyncio.create_task(service.prepare_generation(Request(request.scope, receive)))
+    scope = incoming(runtime, b"").scope
+    reading = [
+        asyncio.create_task(
+            service.prepare_generation(Request(scope, lambda entered=entered: receive(entered)))
+        )
+        for entered in waiting
+    ]
     try:
-        await asyncio.wait_for(entered.wait(), 5)
-        assert runtime.preprocessing_in_use == 1
+        await asyncio.wait_for(asyncio.gather(*(entered.wait() for entered in waiting)), 5)
+        assert runtime.preprocessing_in_use == limit
+        overflow = [incoming(runtime, b"unread") for _ in range(32)]
+        await asyncio.gather(
+            *(rejects(attempt, ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED) for attempt in overflow)
+        )
+        assert all(attempt.receive.await_count == 0 for attempt in overflow)
+        assert not runtime.tokenizer_jobs
     finally:
         disconnect.set()
-        with pytest.raises(ClientDisconnect):
-            await reading
+        outcomes = await asyncio.wait_for(asyncio.gather(*reading, return_exceptions=True), 5)
+    assert all(isinstance(outcome, ClientDisconnect) for outcome in outcomes)
     assert runtime.preprocessing_in_use == 0
     runtime.tokenizer.encode.assert_not_called()
 
@@ -277,9 +313,12 @@ async def test_cancelled_tokenization_holds_capacity_until_the_job_exits(runtime
             await tasks[0]
 
         assert runtime.preprocessing_in_use == 4
-        overflow = request("replacement")
-        await rejects(overflow, ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED)
-        overflow.receive.assert_not_called()
+        overflow = [request("replacement") for _ in range(32)]
+        await asyncio.gather(
+            *(rejects(attempt, ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED) for attempt in overflow)
+        )
+        assert all(attempt.receive.await_count == 0 for attempt in overflow)
+        assert len(runtime.tokenizer_jobs) == runtime.preprocessing_in_use == 4
         assert runtime.tokenizer.encode.call_count == 4
 
         resume[0].set()

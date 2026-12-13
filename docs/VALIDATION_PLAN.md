@@ -301,6 +301,12 @@ are optional and deselected by default.
 
 Cover strict booleans/integers, unknown fields, invalid UTF-8/surrogates, whitespace preservation, special-token IDs, error envelopes and validation precedence. Bound four preprocessing operations and test bodies with missing/incorrect `Content-Length`. Cancel tokenization and verify that its slot remains held until the job exits and no cancelled request is enqueued. Test successful mailbox draining before `done`, transport-write deadlines and cancellation of an already blocked send, including failure after generation has finished.
 
+Stress completed streams whose final writes remain blocked after worker cleanup. Verify
+that stream overflow rejects before body reads, operational endpoints remain available,
+and disconnect or cancellation makes transport slots reusable. Use mixed request outcomes
+to check that aggregate label counts stay fixed, finished request objects can be collected,
+and metrics and logs exclude private payloads and tokenizer diagnostics.
+
 **Memory and lifecycle tests:** Measure dense-prefill workspace in P3, pool plus batched-decode workspace in P5, and final maximum-context/32-active service memory in P8. Exercise long prefill while other requests already hold KV. Run repeated mixed requests/cancellations and assert zero owned blocks, reserved credits and active slots after graceful completion. Test CUDA ordering before page reuse and device failures that require fail-closed termination. Track process/device memory for unexplained growth.
 
 Test normal cooperative shutdown and forced escalation separately. A stuck worker must produce a failed-graceful-shutdown outcome after the ten-second waiting budget without freeing its live resources; an external subprocess supervisor then terminates the process. Report escalation duration separately. Do not count forced termination as proof that graceful cleanup returned all ownership to zero.

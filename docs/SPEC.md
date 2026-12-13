@@ -70,6 +70,8 @@ Require an `application/json` body containing one object with only `prompt`, `ma
 
 Enforce the `262144`-byte limit while reading the body, including when `Content-Length` is absent or incorrect. Acquire a preprocessing slot before accumulating a body or tokenizing; do not queue additional preprocessing jobs. Release that slot on every exit. Body reading, validation, and tokenization remain bounded separately from the pending queue.
 
+Cap in-flight generation handlers and streams at the sum of the configured preprocessing, pending, and active limits (100 by default). Acquire a slot before reading the body and release it on pre-stream rejection or after stream cleanup, even if generation releases its worker slot first. Reject overflow with `429 stream_capacity_exceeded` before reading the body. Operational endpoints stay available at the stream limit.
+
 Tokenize the raw prompt with the pinned tokenizer using `add_special_tokens=true` and `truncation=false`, retaining its pinned BOS/EOS settings. Do not apply a chat template, normalize the prompt, or manually add special tokens. Count the resulting IDs, including special tokens, when rejecting `prompt tokens + requested output tokens > 2048`. The evaluation and benchmark adapters must verify identical prompt IDs and effective special-token settings.
 
 With `ignore_eos=false`, stop when EOS is selected. Use `true` for fixed-length benchmark generation. Decode emitted IDs with `skip_special_tokens=true` and `clean_up_tokenization_spaces=false`; incremental text plus the final flush must match that full-sequence decode. Ignored EOS IDs still count as emitted tokens even when their text delta is empty.
@@ -100,7 +102,7 @@ Token indices are zero-based and consecutive. On successful completion, drain al
 - `eos` — generation stopped because EOS was reached.
 - `length` — generation stopped because the requested token limit was reached.
 
-Before streaming starts, return `400` for invalid JSON, media type, UTF-8, or fields; `413` for a body-size or context-limit violation; `422` for maximum KV demand that cannot fit an idle pool; `429` for exhausted preprocessing or pending capacity; and `503` for an unavailable model. Readiness and preprocessing-capacity checks precede body parsing. Enforce body size before parsing, then schema, context, idle-pool capacity, and atomic pending insertion. Use the stable codes in [resolved implementation constants](CONSTANTS.md).
+Before streaming starts, return `400` for invalid JSON, media type, UTF-8, or fields; `413` for a body-size or context-limit violation; `422` for maximum KV demand that cannot fit an idle pool; `429` for exhausted stream, preprocessing, or pending capacity; and `503` for an unavailable model. Check readiness, stream capacity, and preprocessing capacity before reading the body. Enforce body size before parsing, then schema, context, idle-pool capacity, and atomic pending insertion. Use the stable codes in [resolved implementation constants](CONSTANTS.md).
 
 Pre-stream failures use `application/json` and this envelope:
 
@@ -109,6 +111,8 @@ Pre-stream failures use `application/json` and this envelope:
 ```
 
 Codes are stable; messages must not echo request content or credentials. After streaming starts, an error event uses `{"request_id":"...","error":{"code":"worker_failure","message":"Generation failed."}}` and closes the stream when delivery is possible. A full token mailbox or transport write exceeding the configured deadline cancels the request as `slow_consumer`. Close through the separate terminal path without requiring a final SSE event or waiting for a blocked send. Client disconnect is recorded internally and requires no final event.
+
+If prompt tokenization raises, use the existing `503 model_unavailable` rejection. If rendering generated tokens raises, send the generic stream error when possible and record a delivery failure. Neither path exposes the tokenizer exception, and delivery failure preserves any already-resolved generation outcome.
 
 ### Operational endpoints
 

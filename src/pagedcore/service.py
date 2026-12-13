@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -48,6 +48,7 @@ _LOG = logging.getLogger(__name__)
 _BYTE_FALLBACK = re.compile(r"<0x[0-9A-Fa-f]{2}>")
 _WRITE_DEADLINE = EngineError(ErrorCode.SLOW_CONSUMER, "Stream write deadline exceeded.")
 _MAILBOX_FULL = EngineError(ErrorCode.SLOW_CONSUMER, "Stream token mailbox is full.")
+_RENDER_FAILURE = EngineError(ErrorCode.WORKER_FAILURE, "Generation failed.")
 _EMPTY_METRICS = WorkerMeasurements().snapshot(0, CapacityCounts(0, 0, 0, 0, 0, 0))
 _PRE_STREAM_ERRORS = {
     ErrorCode.INVALID_REQUEST: (400, "Request validation failed."),
@@ -56,6 +57,7 @@ _PRE_STREAM_ERRORS = {
     ErrorCode.KV_CAPACITY_EXCEEDED: (422, "Request exceeds total KV pool capacity."),
     ErrorCode.PREPROCESSING_CAPACITY_EXCEEDED: (429, "Preprocessing capacity is exhausted."),
     ErrorCode.PENDING_QUEUE_FULL: (429, "The pending request queue is full."),
+    ErrorCode.STREAM_CAPACITY_EXCEEDED: (429, "Generation stream capacity is exhausted."),
     ErrorCode.MODEL_UNAVAILABLE: (503, "The model is unavailable."),
 }
 
@@ -74,9 +76,23 @@ class _Runtime:
     config: PagedCoreConfig
     total_kv_blocks: int
     tokenizer_executor: ThreadPoolExecutor
-    # Only the service event loop accesses preprocessing state after startup.
+    # Only the service event loop accesses HTTP capacity after startup.
     preprocessing_in_use: int = 0
     tokenizer_jobs: set[asyncio.Future[tuple[int, ...]]] = field(default_factory=set)
+    streams_in_use: int = 0
+
+    def acquire_stream(self) -> None:
+        limit = (
+            self.config.max_preprocessing_requests
+            + self.config.max_pending_requests
+            + self.config.max_active_sequences
+        )
+        if self.streams_in_use >= limit:
+            raise PreprocessingError(ErrorCode.STREAM_CAPACITY_EXCEEDED)
+        self.streams_in_use += 1
+
+    def release_stream(self) -> None:
+        self.streams_in_use -= 1
 
     def release_preprocessing(self, job: asyncio.Future[tuple[int, ...]] | None) -> None:
         if job is not None and not job.cancelled():
@@ -129,7 +145,11 @@ async def _read_generation_fields(
 
 
 def _tokenize_prompt(tokenizer: PreTrainedTokenizerBase, prompt: str) -> tuple[int, ...]:
-    return tuple(tokenizer.encode(prompt, add_special_tokens=True, truncation=False))
+    try:
+        return tuple(tokenizer.encode(prompt, add_special_tokens=True, truncation=False))
+    except Exception:
+        # Tokenizer diagnostics may contain submitted text.
+        raise PreprocessingError(ErrorCode.MODEL_UNAVAILABLE) from None
 
 
 async def prepare_generation(
@@ -253,6 +273,8 @@ class _GenerationResponse(Response):
         generation: GenerationRequest,
         tokenizer: PreTrainedTokenizerBase,
         write_timeout: float,
+        *,
+        release_stream: Callable[[], None] | None = None,
     ) -> None:
         self.status_code = 200
         self.background = None
@@ -260,8 +282,16 @@ class _GenerationResponse(Response):
         self._generation = generation
         self._events = _generation_events(generation, tokenizer)
         self._write_timeout = write_timeout
+        self._release_stream = release_stream
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await self._serve(receive, send)
+        finally:
+            if self._release_stream is not None:
+                self._release_stream()
+
+    async def _serve(self, receive: Receive, send: Send) -> None:
         terminal = asyncio.create_task(self._generation.wait_terminal())
         disconnect = asyncio.create_task(self._listen_for_disconnect(receive))
         stream = asyncio.create_task(self._stream(send, terminal))
@@ -271,11 +301,12 @@ class _GenerationResponse(Response):
             finished, _ = await asyncio.wait(
                 (disconnect, stream), return_when=asyncio.FIRST_COMPLETED
             )
-            if disconnect in finished:
+            # A disconnect after the final body may be ready in the same loop turn.
+            if stream in finished:
+                status, error = stream.result()
+            else:
                 disconnect.result()
                 status = TransportStatus.DISCONNECTED
-            else:
-                status, error = stream.result()
         except ClientDisconnect:
             status = TransportStatus.DISCONNECTED
         except _StreamWriteTimeout:
@@ -313,7 +344,30 @@ class _GenerationResponse(Response):
         if not await self._write(send, start, terminal):
             return self._interrupted_outcome(terminal.result())
 
-        async for event, frame in self._events:
+        while True:
+            try:
+                rendered = await anext(self._events, None)
+            except Exception:
+                self._generation.signal_cancel(ErrorCode.CLIENT_DISCONNECTED)
+                _, frame = _sse_frame(
+                    "error",
+                    {
+                        "request_id": self._generation.request_id,
+                        "error": {"code": _RENDER_FAILURE.code, "message": _RENDER_FAILURE.message},
+                    },
+                )
+                await self._write(
+                    send,
+                    {
+                        "type": "http.response.body",
+                        "body": frame.encode(self.charset),
+                        "more_body": False,
+                    },
+                )
+                return TransportStatus.FAILED, _RENDER_FAILURE
+            if rendered is None:
+                break
+            event, frame = rendered
             body: Message = {
                 "type": "http.response.body",
                 "body": frame.encode(self.charset),
@@ -483,8 +537,26 @@ def create_app(config: PagedCoreConfig | None = None) -> FastAPI:
         nonlocal rejected_requests
         request_id = RequestId(uuid4().hex)
         arrival = MonotonicTimestamp(monotonic_ns())
+        runtime: _Runtime | None = app.state.runtime
         try:
-            generation = await prepare_generation(request, request_id=request_id, arrival=arrival)
+            if runtime is None or not runtime.worker.is_ready:
+                raise PreprocessingError(ErrorCode.MODEL_UNAVAILABLE)
+            runtime.acquire_stream()
+            response: _GenerationResponse | None = None
+            try:
+                generation = await prepare_generation(
+                    request, request_id=request_id, arrival=arrival
+                )
+                response = _GenerationResponse(
+                    generation,
+                    runtime.tokenizer,
+                    runtime.config.stream_write_timeout_seconds,
+                    release_stream=runtime.release_stream,
+                )
+                return response
+            finally:
+                if response is None:
+                    runtime.release_stream()
         except PreprocessingError as error:
             status, message = _PRE_STREAM_ERRORS[error.code]
             rejected_requests += 1
@@ -503,10 +575,6 @@ def create_app(config: PagedCoreConfig | None = None) -> FastAPI:
                 status_code=status,
                 content={"error": {"code": error.code.value, "message": message}},
             )
-        runtime: _Runtime = app.state.runtime
-        return _GenerationResponse(
-            generation, runtime.tokenizer, runtime.config.stream_write_timeout_seconds
-        )
 
     @app.get("/healthz")
     async def health() -> Response:
