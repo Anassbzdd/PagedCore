@@ -1395,3 +1395,184 @@ def test_stuck_worker_requires_external_process_termination(record_property):
                 child.kill()
                 child.join(timeout=5)
     child.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("device", ["cpu", pytest.param("t4", marks=pytest.mark.gpu)])
+async def test_service_soak_and_restart(device, streaming_tokenizer, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from mmap import PAGESIZE
+    from pathlib import Path
+
+    from tokenizers.pre_tokenizers import Whitespace
+
+    from pagedcore.oracle import reference_math
+
+    cuda = device == "t4"
+    if cuda:
+        if not torch.cuda.is_available() or "T4" not in torch.cuda.get_device_name(0):
+            pytest.skip("Requires an NVIDIA T4")
+        assert torch.cuda.device_count() == 1
+
+    config = service.PagedCoreConfig(max_active_sequences=1, max_pending_requests=2)
+    model = Mock()
+    original_prefill = service.PagedTokenModel.prefill
+    entered, resume, block, fault = Event(), Event(), Event(), Event()
+
+    def prefill(real_model, request, allocator):
+        if block.is_set():
+            block.clear()
+            entered.set()
+            if not resume.wait(30):
+                raise TimeoutError("Soak workload failed to release prefill")
+        if real_model is None:
+            kv = torch.zeros((22, 1, 4, 64), dtype=torch.float16)
+            allocator.append(request.request_id, kv, kv)
+            token = 3
+        else:
+            token = original_prefill(real_model, request, allocator)
+        if fault.is_set():
+            fault.clear()
+            raise RuntimeError("Injected prefill failure after KV write")
+        return token
+
+    if cuda:
+        monkeypatch.setattr(service.PagedTokenModel, "prefill", prefill)
+    else:
+        model.prefill.side_effect = lambda request, allocator: prefill(None, request, allocator)
+        model.decode.side_effect = lambda batch, *_: (3,) * len(batch)
+
+    rss = Path("/proc/self/statm")
+    app = service.create_app(config)
+    with (tmp_path / "soak.jsonl").open("w", encoding="utf-8") as report:
+
+        def record(phase, cycle, **fields):
+            row = {"phase": phase, "cycle": cycle, "monotonic_ns": monotonic_ns(), **fields}
+            if rss.exists():
+                row["rss_bytes"] = int(rss.read_text().split()[1]) * PAGESIZE
+            if cuda:
+                stats = torch.cuda.memory_stats(0)
+                free, total = torch.cuda.mem_get_info(0)
+                row.update(
+                    device_free_bytes=free,
+                    device_total_bytes=total,
+                    allocated_bytes=stats["allocated_bytes.all.current"],
+                    reserved_bytes=stats["reserved_bytes.all.current"],
+                    peak_allocated_bytes=stats["allocated_bytes.all.peak"],
+                    peak_reserved_bytes=stats["reserved_bytes.all.peak"],
+                    allocation_retries=stats["num_alloc_retries"],
+                    ooms=stats["num_ooms"],
+                )
+            report.write(json.dumps(row) + "\n")
+            report.flush()
+
+        async def sample_load(cycle):
+            while True:
+                record("load", cycle)
+                await asyncio.sleep(0.25)
+
+        print(f"Soak samples: {report.name}")
+        runtime_context = nullcontext() if cuda else fake_runtime(model, pool_blocks=8)
+        math_context = reference_math() if cuda else nullcontext()
+        with runtime_context as fake, math_context:
+            if fake is not None:
+                fake[1].return_value = streaming_tokenizer
+                streaming_tokenizer.backend_tokenizer.pre_tokenizer = Whitespace()
+            record("baseline", 0)
+            for cycle in range(3):
+                async with (
+                    app.router.lifespan_context(app),
+                    AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+                ):
+                    runtime = app.state.runtime
+                    assert (await client.get("/readyz")).status_code == 200
+                    initial_rejections = (await client.get("/metrics")).json()["rejected_requests"]
+                    record("ready", cycle)
+                    sampler = asyncio.create_task(sample_load(cycle))
+                    try:
+                        waves = 20 if cuda else 2
+                        for wave in range(waves):
+                            short = {"prompt": "prompt", "max_new_tokens": 2, "ignore_eos": True}
+                            long = {
+                                "prompt": "prompt " * ((128 if wave % 2 else 512) if cuda else 8),
+                                "max_new_tokens": (32 if wave % 2 else 64) if cuda else 8,
+                                "ignore_eos": True,
+                            }
+                            entered.clear()
+                            resume.clear()
+                            block.set()
+                            incoming = asyncio.Queue()
+                            incoming.put_nowait(
+                                {"type": "http.request", "body": json.dumps(short).encode()}
+                            )
+
+                            async def discard(_message):
+                                pass
+
+                            async with asyncio.timeout(120), asyncio.TaskGroup() as group:
+                                active = group.create_task(client.post("/v1/generate", json=long))
+                                try:
+                                    assert await asyncio.to_thread(entered.wait, 10)
+                                    cancelled = group.create_task(
+                                        post_generation(app, incoming.get, discard)
+                                    )
+                                    # Capacity is published at iteration boundaries.
+                                    await wait_for_capacity(client, active=0, pending=1)
+                                    queued = group.create_task(
+                                        client.post("/v1/generate", json=short)
+                                    )
+                                    await wait_for_capacity(client, active=0, pending=2)
+                                    rejected = await client.post("/v1/generate", json=short)
+                                    assert rejected.status_code == 429
+                                    assert rejected.json()["error"]["code"] == "pending_queue_full"
+                                    incoming.put_nowait({"type": "http.disconnect"})
+                                    await cancelled
+                                finally:
+                                    resume.set()
+
+                            for response, payload in (
+                                (active.result(), long),
+                                (queued.result(), short),
+                            ):
+                                frames = parse_sse(response)
+                                assert [event for event, _ in frames] == (
+                                    ["token"] * payload["max_new_tokens"] + ["done"]
+                                )
+                            fault.set()
+                            async with asyncio.timeout(120):
+                                failed = await client.post("/v1/generate", json=short)
+                            assert [event for event, _ in parse_sse(failed)] == ["error"]
+                            assert not fault.is_set()
+
+                            metrics = await wait_for_capacity(client, active=0, pending=0)
+                            assert metrics["completed_requests"] == 2 * (wave + 1)
+                            assert metrics["cancelled_requests"] == wave + 1
+                            assert {
+                                "state": "cancelled",
+                                "reason": "client_disconnected",
+                                "count": wave + 1,
+                            } in metrics["outcomes"]
+                            assert (await client.get("/readyz")).status_code == 200
+                            assert metrics["failed_requests"] == wave + 1
+                            assert metrics["rejected_requests"] == initial_rejections + wave + 1
+                            for name in (
+                                "occupied_blocks",
+                                "reserved_blocks",
+                                "live_cached_token_slots",
+                            ):
+                                assert metrics["kv_cache"][name] == 0
+                            assert runtime.streams_in_use == runtime.preprocessing_in_use == 0
+                            record("drained", cycle, wave=wave, metrics=metrics)
+                    finally:
+                        sampler.cancel()
+                        (sample_result,) = await asyncio.gather(sampler, return_exceptions=True)
+                        if not isinstance(sample_result, asyncio.CancelledError):
+                            raise sample_result
+                assert app.state.runtime is None
+                assert not runtime.tokenizer_jobs
+                del runtime
+                if cuda:
+                    torch.cuda.synchronize(0)
+                    stats = torch.cuda.memory_stats(0)
+                    assert stats["num_alloc_retries"] == stats["num_ooms"] == 0
+                record("stopped", cycle)

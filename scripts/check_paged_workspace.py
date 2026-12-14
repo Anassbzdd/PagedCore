@@ -41,6 +41,12 @@ def _project_prompt(inputs: Tensor, weights: TinyLlamaWeights) -> tuple[Tensor, 
     return key, value
 
 
+def _shared_prompt_first_tokens(logits: Tensor, batch_size: int) -> Tensor:
+    """Build decode inputs for rows that share the same prompt and selected token."""
+    selected = logits[:, -1].argmax(dim=-1, keepdim=True)
+    return selected.expand(batch_size, -1).contiguous()
+
+
 def _empty(allocator: KVAllocator) -> bool:
     count = allocator.capacity().total_blocks
     return allocator.capacity() == CapacityCounts(count, count, 0, 0, 0, 0)
@@ -226,7 +232,8 @@ def _maximum_output(weights: TinyLlamaWeights, report: dict[str, Any]) -> bool:
     def prefill_newcomer() -> Tensor:
         nonlocal first_tokens
         logits = prefill_paged(prompt, weights, allocator, newcomer)
-        first_tokens = logits[:, -1].argmax(dim=-1, keepdim=True)
+        # All 32 synthetic requests use identical prompt IDs, so they select the same seed token.
+        first_tokens = _shared_prompt_first_tokens(logits, request_count)
         return logits
 
     _measure(prefill_record, margin, prefill_newcomer)

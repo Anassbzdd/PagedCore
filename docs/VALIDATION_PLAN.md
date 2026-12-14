@@ -231,6 +231,32 @@ Changing the pool, margin or active limit invalidates the relevant capacity resu
 The November 22 review supplies the integrated paged/batched evidence. Final
 service memory and lifecycle evidence remains pending.
 
+### T4 service soak and fault run
+
+From a clean committed Linux checkout with the CUDA and dev extras installed and
+one idle T4 visible, run the focused service test in a fresh Python process:
+
+```bash
+export CUBLAS_WORKSPACE_CONFIG=:4096:8
+CUDA_VISIBLE_DEVICES=0 uv run --no-sync python -m pytest -s -q tests/service/test_lifespan.py -k service_soak -m gpu
+```
+
+The run must report one pass. Retain the printed `soak.jsonl`, console output,
+source and lock hashes, command, and GPU/driver/PyTorch environment. The run
+restarts the service lifespan three times in one process and runs 20 waves per
+restart. Each wave mixes prompt and output lengths, fills a deliberately small
+pending queue, disconnects a pending request, and injects a recoverable prefill
+failure after a real KV write. The workload uses one active slot to make pressure
+and cancellation reproducible. It complements the maximum-active workspace
+run and the separate stuck-worker shutdown test.
+
+Review the raw RSS, CUDA allocated/reserved bytes and device free memory during
+load and at comparable drained and stopped points. Allow for CUDA allocator
+warmup and retained reservations. Investigate continued growth at equivalent
+points, unsafe free-memory headroom, sample gaps, or any retries or OOMs before
+accepting the run. The samples contain counts and memory data without prompt
+text, output text, or token IDs.
+
 ### Oracle harness
 
 The [focused T4 procedure](../results/README.md#retaining-a-new-run) identifies

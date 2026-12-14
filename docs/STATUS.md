@@ -1,6 +1,6 @@
 # Implementation and evidence status
 
-Updated December 13, 2026. **The next implementation gate is P8.6, worst-case workspace validation on T4.**
+Updated December 14, 2026. **The next implementation gate is P8.6, worst-case workspace validation on T4.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -48,7 +48,7 @@ for the exact replay notebook and the command to package changed source.
 ## Next implementation gate
 
 - **P8.5** is complete with December 13 CPU evidence. [Lifespan tests](../tests/service/test_lifespan.py) cover pending/active cleanup, shutdown waiting for preprocessing, cancellation of a blocked token send, and process escalation. Normal exit is checked for zero worker ownership and drained tokenizer jobs. The stuck subprocess records its graceful wait and external termination separately and verifies it remains alive with live resources after graceful waiting fails; the parent then terminates it. Forced termination is not counted as successful graceful cleanup. All 77 service tests, 1,015 routine non-GPU tests, Ruff, formatting, and strict mypy passed. T4 shutdown remains unvalidated.
-- **P8.6** remains open. The [workspace runner](../scripts/check_paged_workspace.py) and [Kaggle notebook builder](../scripts/build_numerical_notebook.py) now include 32 active requests at the maximum 1,792-token prompt plus 256-token output, with a resident-history prefill and all 255 decode steps. The existing 2,047-token prompt prefill remains a separate larger-workspace control. T4 execution is pending: this Windows host has no CUDA device, and the Kaggle notebook upload is blocked by the browser extension's file-access permission. The historical P5.7 run does not substitute for this gate. No margin or capacity change is justified without current T4 measurements.
+- **P8.6** remains open. The December 13 [initial T4 review](validation/2026-12-13-p8-6-initial-t4-review.md) and [raw ZIP](../results/validation/2026-12-13/pagedcore-workspace-khyui58u.zip) confirm one visible T4 and a passing 32-way workspace control: largest reserved growth was 1,184 MiB within the 1,536 MiB margin, with zero observed allocator retries/OOMs and zero cleanup ownership. The 1,792-token/256-output request also passed its prefill with 31 resident histories (866 MiB reserved growth; 3,366.81 MiB minimum sampled free memory), but its decode stopped before the first step because the validation harness passed `[1, 1]` token IDs instead of the required `[32, 1]` batch. The shape defect is fixed and has a CPU regression test. A December 14 retry used that corrected source snapshot, but failed before GPU inventory because `nvidia-smi` was not found; it contains no target or memory reports. See the [retry review](validation/2026-12-14-p8-6-no-gpu-retry.md) and [raw ZIP](../results/validation/2026-12-14/pagedcore-workspace-rkpgrj3c.zip). Select and restart with the Kaggle T4 accelerator, verify `nvidia-smi`, then rerun to collect decode and cleanup evidence. No margin or capacity change is justified by the incomplete runs.
 
 - **P5.6** compares full paged and contiguous-reference generation for single
   and multiple requests, reused pages, end-of-sequence stopping and the output
@@ -89,6 +89,13 @@ for the exact replay notebook and the command to package changed source.
   Independent model coverage, held-out quality, benchmarks and release remain open.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
+
+- **P8.7** has a [CPU-tested service soak harness](../tests/service/test_lifespan.py)
+  on the December 14 working tree based on `3494fdd`. The fake-model rehearsal
+  passed three service lifespan cycles, including queue rejection, disconnect
+  cleanup and recovery from an injected post-write failure. All 78 service tests
+  and 1,017 routine non-GPU tests passed. The [T4 procedure](VALIDATION_PLAN.md#t4-service-soak-and-fault-run)
+  is ready. Real-device memory stability and the P8.7 evidence gate remain open.
 
 ## Saved T4 observations
 

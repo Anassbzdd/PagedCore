@@ -19,7 +19,7 @@ ROOT = Path(__file__).parents[2]
 def test_gpu_collection_requires_hf_opt_in(diagnostics):
     from scripts.export_paged_accuracy import required_gpu_cases
 
-    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", "gpu"]
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", "gpu and not service"]
     if diagnostics:
         command.append("--run-hf-diagnostics")
     result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, check=False)

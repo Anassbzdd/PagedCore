@@ -26,7 +26,7 @@ ACCURACY_RUN = r"""
     run("cpu-tests", [str(python), "-m", "pytest", "-m", "not gpu and not benchmark", "-ra",
          "--junitxml=" + str(evidence / "cpu-tests.xml")])
     environment["PAGEDCORE_ACCURACY_DIR"] = str(evidence / "raw-logits")
-    run("gpu-regressions", [str(python), "-m", "pytest", "-m", "gpu", "-v", "-ra",
+    run("gpu-regressions", [str(python), "-m", "pytest", "-m", "gpu and not service", "-v", "-ra",
          "-k", "not legacy and not paired_at_17 and not test_pinned_candidate_paged_decode_on_t4",
          "--junitxml=" + str(evidence / "gpu-tests.xml")])
     run("accuracy-export", [str(python), "-m", "scripts.export_paged_accuracy", str(evidence)])

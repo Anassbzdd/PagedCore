@@ -90,7 +90,7 @@ INTEGRATION = """try:
             "--output-dir", str(evidence / ("focused-" + backend))], required=True)
     # A focused numerical failure is retained by the diagnostic; it must not hide the suite.
     environment["PAGEDCORE_ACCURACY_DIR"] = str(evidence / "raw-logits")
-    run("gpu-regressions", [str(python), "-m", "pytest", "-m", "gpu",
+    run("gpu-regressions", [str(python), "-m", "pytest", "-m", "gpu and not service",
         "--decode-backend=flashinfer", "-v", "-ra",
         "--junitxml=" + str(evidence / "gpu-tests.xml")])
     run("accuracy-export", [str(python), "-m", "scripts.export_paged_accuracy", str(evidence)])

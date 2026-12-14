@@ -68,7 +68,7 @@ uv run --no-sync python -m pytest -m "not gpu and not benchmark" -ra \
 uv run --no-sync python scripts/measure_dense_workspace.py "$evidence_dir"
 uv run --no-sync python scripts/measure_dense_workspace.py "$evidence_dir" --with-pool
 # Reducer experiments run separately from release checks.
-uv run --no-sync python -m pytest -m gpu \
+uv run --no-sync python -m pytest -m "gpu and not service" \
     -k 'not test_pinned_candidate_paged_decode_on_t4 and not paired_at_17 and not legacy' -v -ra \
     --junitxml="$evidence_dir/gpu-tests.xml"
 
