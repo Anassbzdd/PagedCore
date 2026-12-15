@@ -30,11 +30,12 @@ uv run --no-sync python -m pytest -m "not gpu and not benchmark" -ra
 uv run --no-sync python -m build
 ```
 
-CI also installs the built wheel without changing locked dependencies and checks
-the installed package, default configuration, CLI help and environment diagnostics.
-The build backend uses the existing isolated build requirements in `pyproject.toml`.
-Extend this workflow with HTTP and container smoke checks when those surfaces exist.
-CPU CI does not certify T4 execution or the later clean wheel/sdist installation gate.
+CI installs the wheel and source distribution into separate clean CPU environments
+and checks imports, default configuration, CLI help and environment diagnostics
+outside the checkout. To repeat the installation checks after building, run
+`uv run --no-sync python scripts/check_distributions.py dist`. The environments
+resolve package dependencies independently and require access to package indexes.
+CPU CI does not certify T4 execution or the Linux/CUDA service and container gates.
 
 On a clean Linux/T4 checkout with Git and `uv` available, run
 `bash scripts/validate_t4.sh` to retain setup/command logs, device identity, CPU and

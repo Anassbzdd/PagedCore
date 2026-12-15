@@ -36,12 +36,8 @@ jobs:
         run: uv run --no-sync python -m pytest -m "not gpu and not benchmark" -ra --junitxml=results/local/ci-cpu.xml
       - name: Build distributions
         run: uv run --no-sync python -m build
-      - name: Smoke-test installed wheel and CLI configuration
-        run: |
-          uv pip install --no-deps --reinstall dist/*.whl
-          uv run --no-sync python -I -c "from importlib.metadata import version; from pathlib import Path; import pagedcore; from pagedcore.config import load_config; assert version('pagedcore'); assert 'site-packages' in Path(pagedcore.__file__).parts; load_config()"
-          uv run --no-sync pagedcore --help
-          uv run --no-sync pagedcore env
+      - name: Check clean distribution installs
+        run: uv run --no-sync python scripts/check_distributions.py dist
       - name: Retain CPU test report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

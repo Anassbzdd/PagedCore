@@ -1417,6 +1417,7 @@ async def test_service_soak_and_restart(device, streaming_tokenizer, monkeypatch
     config = service.PagedCoreConfig(max_active_sequences=1, max_pending_requests=2)
     model = Mock()
     original_prefill = service.PagedTokenModel.prefill
+    original_decode = service.PagedTokenModel.decode
     entered, resume, block, fault = Event(), Event(), Event(), Event()
 
     def prefill(real_model, request, allocator):
@@ -1431,16 +1432,26 @@ async def test_service_soak_and_restart(device, streaming_tokenizer, monkeypatch
             token = 3
         else:
             token = original_prefill(real_model, request, allocator)
+        return token
+
+    def decode(real_model, requests, tokens, allocator):
+        choices = (
+            (3,) * len(requests)
+            if real_model is None
+            else original_decode(real_model, requests, tokens, allocator)
+        )
         if fault.is_set():
             fault.clear()
-            raise RuntimeError("Injected prefill failure after KV write")
-        return token
+            # An invalid result is handled per request. A CUDA exception stops the worker.
+            return ()
+        return choices
 
     if cuda:
         monkeypatch.setattr(service.PagedTokenModel, "prefill", prefill)
+        monkeypatch.setattr(service.PagedTokenModel, "decode", decode)
     else:
         model.prefill.side_effect = lambda request, allocator: prefill(None, request, allocator)
-        model.decode.side_effect = lambda batch, *_: (3,) * len(batch)
+        model.decode.side_effect = lambda batch, tokens, pool: decode(None, batch, tokens, pool)
 
     rss = Path("/proc/self/statm")
     app = service.create_app(config)
@@ -1541,7 +1552,8 @@ async def test_service_soak_and_restart(device, streaming_tokenizer, monkeypatch
                             fault.set()
                             async with asyncio.timeout(120):
                                 failed = await client.post("/v1/generate", json=short)
-                            assert [event for event, _ in parse_sse(failed)] == ["error"]
+                            events = [event for event, _ in parse_sse(failed)]
+                            assert events in (["error"], ["token", "error"])
                             assert not fault.is_set()
 
                             metrics = await wait_for_capacity(client, active=0, pending=0)

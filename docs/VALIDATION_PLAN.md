@@ -245,8 +245,8 @@ The run must report one pass. Retain the printed `soak.jsonl`, console output,
 source and lock hashes, command, and GPU/driver/PyTorch environment. The run
 restarts the service lifespan three times in one process and runs 20 waves per
 restart. Each wave mixes prompt and output lengths, fills a deliberately small
-pending queue, disconnects a pending request, and injects a recoverable prefill
-failure after a real KV write. The workload uses one active slot to make pressure
+pending queue, disconnects a pending request, and injects a wrong number of
+decode results after a real KV write to exercise recoverable request failure. The workload uses one active slot to make pressure
 and cancellation reproducible. It complements the maximum-active workspace
 run and the separate stuck-worker shutdown test.
 

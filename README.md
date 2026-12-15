@@ -71,6 +71,15 @@ JSON before startup. Run `pagedcore serve --help` for listener, logging, capacit
 and timeout options. Flags override matching [environment settings](docs/CONSTANTS.md#configuration-loading).
 Startup failures exit with a nonzero status.
 
+At startup the service loads the tokenizer and the model from the pinned
+Hugging Face Hub revision. On a cold cache this requires network access. The
+weight loader requests only `config.json` and `model.safetensors`; tokenizer
+loading fetches its own files. Hugging Face uses its local cache, configurable
+with `HF_HOME`. Set `HF_HUB_OFFLINE=1` after populating that cache to prevent Hub
+network requests; startup fails if required files are missing. Keep the cache
+accessible to the service user and avoid sharing a writable cache with
+untrusted users. The service listens on localhost by default.
+
 ## Reproduce T4 paging accuracy
 
 The [corrected v3 notebook](notebooks/paged_decode_v3_fixture_fix.ipynb) embeds

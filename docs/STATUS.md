@@ -1,5 +1,25 @@
 # Implementation and evidence status
 
+December 15, 2026: Clean wheel and source distribution checks were added to
+CPU CI. On Windows with Python 3.11.15, both artifacts built from the working
+tree based on `ac6ac0908a67f812cccd4fd79193583d10b8c5fc`, installed with CPU
+dependencies in separate temporary environments, and passed import, configuration,
+CLI help and environment checks outside the checkout. Linux CI and Linux/T4
+installation and service behavior remain unverified for this change.
+The routine non-GPU suite passed 1,017 tests on Windows (68 deselected);
+Ruff and strict mypy passed.
+
+December 15, 2026: P8.8 remains open. A Windows-hosted `pip-audit` 2.10.1
+scan of the frozen CUDA export reported 67 advisory entries across certifi,
+filelock and transformers, including duplicate entries. The raw output is
+[retained](../results/validation/2026-12-15-p88-pip-audit.json). Windows
+environment markers excluded Linux-only packages, so this is not a complete
+Linux/CUDA audit. Findings require applicability review and remediation. No
+container definition or Docker runtime was available for image review or
+non-root GPU verification. Source HEAD was `ac6ac0908a67f812cccd4fd79193583d10b8c5fc`
+with pre-existing changes in the validation plan and service lifespan test;
+the lock SHA-256 was `46700b60b0a8d492fc673aec8a0e12c27ae43124dd8e194f8c754dbd6ca7ea48`.
+
 Updated December 14, 2026. **The next implementation gate is P8.6, worst-case workspace validation on T4.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
