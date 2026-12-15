@@ -114,6 +114,18 @@ delay a healthy status. Use `docker logs pagedcore` to check startup progress,
 `curl --fail http://127.0.0.1:8000/readyz` to confirm readiness, and
 `docker stop pagedcore` to stop the server.
 
+From a clean checkout on the Linux T4 host, run both deployment smokes:
+
+```bash
+uv run --no-project --python 3.11.15 python scripts/smoke_deployment.py
+```
+
+The runner installs the locked CUDA environment in a temporary directory,
+builds the Docker image, and uses a fresh
+model cache for each path. It checks readiness, health, metrics, one streamed
+token and clean shutdown. The JSON report and service logs go under
+`results/local/deployment-*/`. Both paths must pass on a T4 before P9.5 is complete.
+
 ## Reproduce T4 paging accuracy
 
 The [corrected v3 notebook](notebooks/paged_decode_v3_fixture_fix.ipynb) embeds

@@ -1,5 +1,11 @@
 # Implementation and evidence status
 
+December 15, 2026: The [P9.5 deployment runner](../scripts/smoke_deployment.py)
+exercises direct and Docker installs with separate cold caches and one shared
+HTTP smoke. A synthetic loopback rehearsal checked readiness and terminal SSE
+validation, and all 1,017 Windows non-GPU tests passed (68 deselected). Both
+paths still require execution on a Linux T4 before P9.5 can close.
+
 December 15, 2026: The [CUDA image](../Dockerfile) and
 [Docker run instructions](../README.md#run-in-docker-on-a-t4) are in place on
 the working tree based on `11523aa`. Docker 28.5.2 on WSL2 passed the build
