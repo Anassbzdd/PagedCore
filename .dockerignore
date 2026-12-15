@@ -1,0 +1,10 @@
+**
+!.python-version
+!LICENSE
+!README.md
+!pyproject.toml
+!uv.lock
+!src/
+!src/**
+**/__pycache__/
+**/*.egg-info/

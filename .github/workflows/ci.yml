@@ -45,3 +45,25 @@ jobs:
           name: cpu-test-report
           path: results/local/ci-cpu.xml
           if-no-files-found: warn
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Build CUDA image
+        run: docker build --platform linux/amd64 -t pagedcore:ci .
+      - name: Smoke-test CUDA image without a GPU
+        run: |
+          docker run --rm pagedcore:ci pagedcore serve --help
+          docker run --rm --mount type=volume,target=/var/cache/huggingface pagedcore:ci python -c '
+          import os
+          import torch
+          import pagedcore.service
+          assert torch.__version__ == "2.7.1+cu126"
+          assert torch.version.cuda == "12.6"
+          assert os.getuid() != 0
+          assert os.access(os.environ["HF_HOME"], os.W_OK)
+          '

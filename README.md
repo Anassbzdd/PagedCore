@@ -80,6 +80,40 @@ network requests; startup fails if required files are missing. Keep the cache
 accessible to the service user and avoid sharing a writable cache with
 untrusted users. The service listens on localhost by default.
 
+### Run in Docker on a T4
+
+Use an x86-64 Linux host with a CUDA 12.6-compatible NVIDIA driver, Docker
+Engine 28 or later, and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+configured for Docker. Use `nvidia-smi -L` to find the T4 index and replace
+`0` below if needed. The image gets its CUDA libraries from the locked PyTorch
+wheels and the toolkit exposes the selected GPU and host driver.
+
+```bash
+docker build --platform linux/amd64 -t pagedcore:local .
+docker volume create pagedcore-hf
+docker run --rm --name pagedcore --stop-timeout 20 \
+  --gpus device=0 \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=volume,source=pagedcore-hf,target=/var/cache/huggingface \
+  pagedcore:local
+```
+
+The container binds to all interfaces inside its network namespace so Docker
+can forward the port. The publish address keeps it on host loopback. Direct
+`pagedcore serve` still defaults to localhost. To use a different host port,
+change the middle port in the publish mapping and keep container port `8000`
+for the readiness probe.
+
+The volume persists the Hugging Face cache across container runs. A cold cache
+needs Hub access. A populated cache can be used with `--env HF_HUB_OFFLINE=1`.
+If you bind-mount a host directory at `/var/cache/huggingface` instead, give
+container UID/GID `10001:10001` write access to it.
+
+Docker probes `/readyz`. On startup, downloading or loading the checkpoint can
+delay a healthy status. Use `docker logs pagedcore` to check startup progress,
+`curl --fail http://127.0.0.1:8000/readyz` to confirm readiness, and
+`docker stop pagedcore` to stop the server.
+
 ## Reproduce T4 paging accuracy
 
 The [corrected v3 notebook](notebooks/paged_decode_v3_fixture_fix.ipynb) embeds

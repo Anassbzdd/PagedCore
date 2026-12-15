@@ -1,5 +1,17 @@
 # Implementation and evidence status
 
+December 15, 2026: The [CUDA image](../Dockerfile) and
+[Docker run instructions](../README.md#run-in-docker-on-a-t4) are in place on
+the working tree based on `11523aa`. Docker 28.5.2 on WSL2 passed the build
+checks. A control image using the CPU extra (image ID `fb013d0583d9`) passed
+CLI help, the localhost default, service import, non-root writes to a fresh
+cache volume and Docker health transitions against synthetic `/readyz`
+responses (503 and 200). The Windows non-GPU suite passed
+1,017 tests (68 deselected), along with Ruff, strict mypy and the lockfile check.
+The local CUDA build was stopped at the 15-minute timeout during wheel
+downloads. The CUDA image smoke and Linux/T4 startup and generation remain
+open.
+
 December 15, 2026: Clean wheel and source distribution checks were added to
 CPU CI. On Windows with Python 3.11.15, both artifacts built from the working
 tree based on `ac6ac0908a67f812cccd4fd79193583d10b8c5fc`, installed with CPU
