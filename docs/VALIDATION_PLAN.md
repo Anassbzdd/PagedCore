@@ -369,6 +369,81 @@ Create a checked-in workload file with deterministic prompts of approximately 12
 
 Before each backend's pilot, verify exact prompt IDs, special-token behavior, resolved KV dtype, context/output limits and EOS policy. Smoke-test candidate vLLM compatibility early; pin the exact release and confirm that its flags implement the frozen policy rather than assuming latest-version behavior. Exclude unsupported cells with a recorded reason instead of silently changing precision or workloads.
 
+### Comparison preflight
+
+The candidate is vLLM **0.21.0**, pinned to its Linux AMD64 image digest
+below. This release lists T4-class GPUs in its
+[installation requirements](https://docs.vllm.ai/en/v0.21.0/getting_started/installation/gpu/).
+The optional Hugging Face baseline is omitted. Use the same otherwise-idle
+x86-64 Linux host and the same T4 UUID for both servers. Use the
+[direct Linux/T4 smoke](../results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json)
+as the PagedCore setup reference (Python 3.11.15, CUDA 12.6, driver 580.178.04).
+The vLLM launch requires Docker with NVIDIA Container Toolkit on that host.
+The comparison commands and resolved settings still require a fresh paired smoke.
+
+Run PagedCore from a clean comparison checkout using its frozen CUDA lock and
+an environment free of inherited `PAGEDCORE_*` overrides.
+
+```bash
+uv sync --frozen --extra cuda --no-default-groups --no-editable
+CUDA_VISIBLE_DEVICES="$T4_UUID" PAGEDCORE_KV_POOL_MIB=8192 \
+  PAGEDCORE_WORKSPACE_MARGIN_MIB=1536 PAGEDCORE_MAX_ACTIVE_SEQUENCES=32 \
+  PAGEDCORE_MAX_PENDING_REQUESTS=64 uv run --no-sync pagedcore serve
+```
+
+Set `T4_UUID` to the selected UUID from `nvidia-smi -L`. PagedCore allocates
+23,831 whole 16-token FP16 blocks (8,589,836,288 bytes), rounded down from
+its 8 GiB budget. Confirm the resolved block count and check the 90% device
+memory ceiling on the target T4. The preflight and later measured runs must
+each satisfy the ceiling.
+
+Stop PagedCore and confirm the T4 returns to its idle memory baseline before
+starting vLLM. Use its normal scheduler, chunked-prefill, kernel and graph
+settings. The generation-config flag keeps checkpoint-level sampling or
+length defaults from changing the explicit request policy. The exact flags
+are documented in the [pinned CLI reference](https://docs.vllm.ai/en/v0.21.0/cli/serve/).
+
+```bash
+model=TinyLlama/TinyLlama-1.1B-Chat-v1.0
+revision=af8e934848d8dd00074cc2cd8a40a9b05c3b011e
+image=vllm/vllm-openai@sha256:4ac9b7c6dabc3ec762c0edef4e9245abe98373844da91cc53ee42e5c58280c5b
+docker run --rm --gpus "device=$T4_UUID" --shm-size=1g \
+  -p 127.0.0.1:8001:8000 -v pagedcore-vllm-hf:/root/.cache/huggingface "$image" \
+  --model "$model" --tokenizer "$model" --revision "$revision" \
+  --tokenizer-revision "$revision" --tensor-parallel-size 1 \
+  --dtype half --max-model-len 2048 --block-size 16 \
+  --gpu-memory-utilization 0.90 --no-enable-prefix-caching --generation-config vllm
+```
+
+Once vLLM is healthy, run `uv run --no-sync python scripts/check_comparison.py`
+from the checkout. The probe uses the existing public fixtures and checks
+the IDs actually passed to vLLM generation against the PagedCore service's
+tokenization and the fixture IDs. These include the tokenizer's BOS token
+and omit automatic EOS insertion. The probe forces EOS so it can distinguish
+early stopping from reaching the requested output length. PagedCore's
+controlled EOS cases are covered by its existing CPU tests. Keep only the
+probe outcome in evidence.
+
+Official requests use raw prompt strings. PagedCore sets `ignore_eos=true`
+and `max_new_tokens` to the workload output length. vLLM sets
+`add_special_tokens=true`, `temperature=0`, `ignore_eos=true` and
+`max_tokens` to the same length, with no prompt truncation or stop sequences.
+Both stream. The forced token and returned IDs are for the preflight only.
+Repeat the prompt ID check for the frozen workload before its pilot.
+
+Retain the actual launch commands, clean PagedCore commit and lock hash,
+image digest, host OS/kernel, GPU UUID and total memory, driver, Python,
+CUDA/PyTorch/Transformers versions and startup logs. Record the effective
+engine configuration for each server, including KV dtype, GPU blocks and
+allocated KV bytes, request limits and attention backend. For vLLM also
+record the resolved scheduler limits, chunked-prefill and graph settings.
+Confirm FP16 KV and the 2,048-token context, and check that the intended
+prompt/output lengths are accepted. Freeze the measured values with the
+environment and commands before official runs. A successful start alone
+does not establish compatibility.
+
+### Offered load
+
 For each workload:
 
 1. Pilot both servers, then freeze a common offered-request-rate grid that includes an uncongested point and at least one point near saturation. Use Poisson arrivals (`burstiness=1.0`) from saved per-repetition seeds and no client-side concurrency cap. Publish the chosen grid before inspecting comparative results.

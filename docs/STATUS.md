@@ -1,5 +1,11 @@
 # Implementation and evidence status
 
+December 16, 2026: The [comparison preflight](VALIDATION_PLAN.md#comparison-preflight)
+pins the vLLM 0.21.0 candidate image and launch flags. The prompt ID and forced
+EOS probe accepted matching mock responses and rejected injected mismatches.
+The live probe, paired T4 smoke, resolved vLLM engine and KV values, and host
+environment freeze remain open.
+
 December 16, 2026: P9.5 is complete for direct install. A clean Kaggle Linux
 checkout at `29d9ff8f4563911619cc2ba8f2a5b2b53a700eb2` passed with one
 CUDA-visible Tesla T4 and PyTorch `2.7.1+cu126`. The cold-cache run loaded
