@@ -42,6 +42,7 @@ benchmark-results/
 # Logs, editors, and operating-system state
 *.log
 !results/validation/2026-10-07-t4/commands.log
+!results/validation/2026-12-16-p95-direct-t4/direct.log
 .idea/
 .vscode/
 .obsidian/

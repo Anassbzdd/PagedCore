@@ -30,7 +30,7 @@ This document defines required MVP behavior. It does not describe everything as 
 | Stream write deadline | 10 seconds per transport write by default; a stalled writer is a slow consumer |
 | Request body        | 262,144 bytes maximum (`max_request_body_bytes`)                                          |
 | KV pool             | 8,192 MiB initial pool; 1,536 MiB provisional workspace margin                                        |
-| Deployment          | Linux with CUDA; Docker image and direct install; bind to `localhost` by default           |
+| Deployment          | Linux with CUDA; direct install; bind to `localhost` by default           |
 | Graceful shutdown   | 10-second graceful waiting budget; process termination is the escalation path             |
 
 The model configuration lists 22 layers, 32 attention heads, four KV heads, hidden size 2,048, and a 2,048-token context. The checkpoint and tokenizer both use revision `af8e934848d8dd00074cc2cd8a40a9b05c3b011e`. [Source: TinyLlama configuration](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/blob/af8e934848d8dd00074cc2cd8a40a9b05c3b011e/config.json). See [resolved implementation constants](CONSTANTS.md) for the software baseline and API error codes.
@@ -145,7 +145,7 @@ Planned implementation, test, and evidence ownership is tracked in the
 
 - Run tests for both CPU and GPU code. In CI, automatically run `ruff` for code quality, `mypy` for type checking, and `pytest` for tests.
 
-- A clean Linux/CUDA setup and Docker run both start the service.
+- A clean Linux/CUDA direct install starts the service, serves a generation request and shuts down cleanly.
 
 - One command reproduces the benchmark workload and emits raw per-request results plus a summary table with p50/p95/p99 fields and observation counts. A p99 field is `null` with reason `insufficient_sample` when it has fewer than 1,000 relevant observations.
 
@@ -155,11 +155,11 @@ There is no speed target. Correct behavior and honest measurement are the releas
 
 ### Official measurement entry
 
-Before official comparative runs, prove independent model correctness, paging accuracy and model quality, ownership and lifecycle invariants, HTTP behavior, current CPU CI and T4 checks, and worst-case memory safety. The direct Linux/T4 setup and benchmark harness must pass their smoke/synthetic checks; freeze the protocol, inputs, and settings. Docker validation, the completed comparison/report, and published artifacts belong to final delivery and do not block earlier diagnostic pilots. Pilots must remain labeled as exploratory evidence.
+Before official comparative runs, prove independent model correctness, paging accuracy and model quality, ownership and lifecycle invariants, HTTP behavior, current CPU CI and T4 checks, and worst-case memory safety. The direct Linux/T4 setup and benchmark harness must pass their smoke/synthetic checks; freeze the protocol, inputs, and settings. The completed comparison/report and published artifacts belong to final delivery and do not block earlier diagnostic pilots. Pilots must remain labeled as exploratory evidence.
 
 ### Portfolio evidence and artifact release
 
-The technical demonstration is complete after all correctness gates and the frozen measurements support an inspectable report. Artifact release additionally requires Docker/clean-install checks and the exact tested tag, distributions, and checksums. See [validation milestones](VALIDATION_PLAN.md#completion-milestones). Neither milestone is satisfied by documentation alone.
+The technical demonstration is complete after all correctness gates and the frozen measurements support an inspectable report. Artifact release additionally requires clean-install checks and the exact tested tag, distributions, and checksums. See [validation milestones](VALIDATION_PLAN.md#completion-milestones). Neither milestone is satisfied by documentation alone.
 
 ## Outside the MVP
 

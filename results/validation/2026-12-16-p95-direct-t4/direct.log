@@ -1,0 +1,16 @@
+{"bind_address": "127.0.0.1", "block_tokens": 16, "context_limit": 2048, "default_max_new_tokens": 128, "kv_pool_mib": 8192, "log_level": "INFO", "max_active_sequences": 32, "max_new_tokens": 256, "max_pending_requests": 64, "max_preprocessing_requests": 4, "max_request_body_bytes": 262144, "min_new_tokens": 1, "model_id": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "model_revision": "af8e934848d8dd00074cc2cd8a40a9b05c3b011e", "port": 35319, "shutdown_timeout_seconds": 10.0, "stream_write_timeout_seconds": 10.0, "token_queue_size": 32, "workspace_margin_mib": 1536}
+INFO:     Started server process [242]
+INFO:     Waiting for application startup.
+Fetching 2 files:   0%|          | 0/2 [00:00<?, ?it/s]Fetching 2 files: 100%|██████████| 2/2 [00:06<00:00,  3.44s/it]Fetching 2 files: 100%|██████████| 2/2 [00:06<00:00,  3.44s/it]
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:35319 (Press CTRL+C to quit)
+{"event":"generation_transition","request_id":"c14b8177ef3a4cd8a673a05fac985ae8","previous_state":"received","state":"validated","duration_ns":1151332,"prompt_tokens":2,"requested_output_tokens":1,"output_tokens":0,"reason":null}
+{"event":"generation_transition","request_id":"c14b8177ef3a4cd8a673a05fac985ae8","previous_state":"validated","state":"pending","duration_ns":1458095,"prompt_tokens":2,"requested_output_tokens":1,"output_tokens":0,"reason":null}
+{"event":"generation_transition","request_id":"c14b8177ef3a4cd8a673a05fac985ae8","previous_state":"pending","state":"admitted","duration_ns":36476314,"prompt_tokens":2,"requested_output_tokens":1,"output_tokens":0,"reason":null}
+{"event":"generation_transition","request_id":"c14b8177ef3a4cd8a673a05fac985ae8","previous_state":"admitted","state":"prefilling","duration_ns":36601263,"prompt_tokens":2,"requested_output_tokens":1,"output_tokens":0,"reason":null}
+{"event":"generation_transition","request_id":"c14b8177ef3a4cd8a673a05fac985ae8","previous_state":"prefilling","state":"completed","duration_ns":547605534,"prompt_tokens":2,"requested_output_tokens":1,"output_tokens":1,"reason":"length"}
+{"event":"transport_terminal","request_id":"c14b8177ef3a4cd8a673a05fac985ae8","previous_state":null,"state":"closed","duration_ns":554096491,"prompt_tokens":2,"requested_output_tokens":1,"output_tokens":1,"reason":null}
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [242]

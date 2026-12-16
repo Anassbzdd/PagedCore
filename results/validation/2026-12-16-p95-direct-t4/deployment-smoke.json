@@ -1,0 +1,69 @@
+{
+  "captured_at": "2026-12-16T17:21:09.284216+00:00",
+  "revision": "29d9ff8f4563911619cc2ba8f2a5b2b53a700eb2",
+  "lock_sha256": "46700b60b0a8d492fc673aec8a0e12c27ae43124dd8e194f8c754dbd6ca7ea48",
+  "target": "GPU-718b02b4-b405-42a3-aa30-24c872737727, Tesla T4, 580.178.04, 15360",
+  "paths": {
+    "direct": {
+      "status": "passed",
+      "port": 35319,
+      "gpu": "Tesla T4 718b02b4-b405-42a3-aa30-24c872737727 2.7.1+cu126 12.6",
+      "environment": {
+        "cuda": {
+          "available": true,
+          "runtime": "12.6"
+        },
+        "dependencies": {
+          "torch": "2.7.1+cu126",
+          "transformers": "4.52.4"
+        },
+        "driver": "580.178.04",
+        "gpu": [
+          {
+            "memory_mib": 15360,
+            "name": "Tesla T4"
+          },
+          {
+            "memory_mib": 15360,
+            "name": "Tesla T4"
+          }
+        ],
+        "model": {
+          "id": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+          "revision": "af8e934848d8dd00074cc2cd8a40a9b05c3b011e"
+        },
+        "package": {
+          "name": "pagedcore",
+          "version": "0.1.0"
+        },
+        "python": "3.11.15",
+        "settings": {
+          "bind_address": "localhost",
+          "block_tokens": 16,
+          "context_limit": 2048,
+          "default_max_new_tokens": 128,
+          "kv_pool_mib": 8192,
+          "log_level": "INFO",
+          "max_active_sequences": 32,
+          "max_new_tokens": 256,
+          "max_pending_requests": 64,
+          "max_preprocessing_requests": 4,
+          "max_request_body_bytes": 262144,
+          "min_new_tokens": 1,
+          "model_id": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+          "model_revision": "af8e934848d8dd00074cc2cd8a40a9b05c3b011e",
+          "shutdown_timeout_seconds": 10.0,
+          "stream_write_timeout_seconds": 10.0,
+          "token_queue_size": 32,
+          "workspace_margin_mib": 1536
+        }
+      },
+      "exit_code": -15,
+      "log": "direct.log"
+    },
+    "docker": {
+      "status": "untested",
+      "reason": "Docker daemon unavailable"
+    }
+  }
+}

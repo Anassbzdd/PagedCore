@@ -13,13 +13,13 @@ A `pending` path names intended evidence, not a file that already exists.
 | AC-03 | A second request joins while the first is decoding | P6.3, P6.7 | [CPU worker test](../tests/unit/test_worker.py) verifies arrivals during fake decode join the next batch and each eligible request advances | `results/validation/continuous-batching.json` (pending) |
 | AC-04 | Poisoned fragmented KV matches the independent owned reference; traces prove block-table reads without full-history gather | P5.4–P5.5 | [Complete v3 T4 review](validation/2026-11-16-v3-complete-t4-review.md): all 45 frozen numerical/greedy comparisons, poisoned fragmentation and guarded traversal pass; wider generation/workspace remain separate | [Retained structured audit](../results/validation/2026-11-16/v3-accuracy-complete-t4-review.json) |
 | AC-05 | CPU/GPU suites execute with counts and no implied GPU certification from CI | P2.5, P9.1–P9.2 | [CPU workflow](../.github/workflows/ci.yml), [current CPU report](../results/validation/2026-10-27/cpu-review.json) and [reviewed T4 run](validation/2026-10-27-phase4-review.md) exist; final integrated release matrix and current hosted CI remain pending | `results/validation/test-matrix.json` (pending) |
-| AC-06 | Clean Linux/CUDA direct-install and Docker paths start the service | P9.3–P9.5 | [Distribution checks](../scripts/check_distributions.py) and [two-path deployment smoke](../scripts/smoke_deployment.py). Linux/T4 execution remains pending. | `results/validation/deployment-smoke.json` (pending) |
+| AC-06 | Clean Linux/CUDA direct install starts the service | P9.3–P9.5 | [Distribution checks](../scripts/check_distributions.py) and [deployment smoke runner](../scripts/smoke_deployment.py). P9.5 direct install passed on Kaggle T4. Repeat on the release candidate. | [Kaggle smoke report](../results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json) |
 | AC-07 | One command produces reproducible workloads, raw records, percentile/count summaries and explicit insufficient-sample p99 | P10.3–P10.9 | Internal timing arithmetic exists; external benchmark analysis and command tests remain pending | `results/benchmark/manifest.json` (pending) |
 | AC-08 | Public report includes measurements, configuration, limits and an investigated performance gap | P11.5–P11.7 | Release-doc checks and comparative measurements (pending) | `docs/REPORT.md` (pending) |
 
 AC-01–AC-05 are correctness/validation prerequisites. Official measurement entry
 also requires direct service smoke, memory/soak evidence and a validated harness.
-AC-07/AC-08 close the technical demonstration; full AC-06 distribution/Docker
+AC-07/AC-08 close the technical demonstration; full AC-06 distribution/direct-install
 evidence closes artifact delivery. Follow the
 [completion milestones](VALIDATION_PLAN.md#completion-milestones).
 

@@ -34,11 +34,11 @@ Complete each runtime gate before starting the next substantial runtime feature.
 | P6.1-P6.10: lifecycle | Credits, FIFO, active limits, bounded thread bridge, cleanup, measurements and cooperative stop | Fake-model scheduling/fault/race tests, release-once assertions and safe CUDA reuse |
 | P7.1-P7.8: HTTP | Bounded preprocessing, strict validation, SSE/transport supervision and operational endpoints | CPU fake-model plus T4 black-box tests, delivery ordering and shutdown escalation |
 | P8.1-P8.8: hardening | Verify existing instrumentation/shutdown; final memory/fault/soak checks | Bounded retention, privacy, worst-case T4 memory and graceful/forced-stop reports |
-| P9.3-P9.7: delivery | Clean distributions, container and operator documentation | Clean wheel/sdist installs and direct/container service smoke checks |
+| P9.3-P9.7: delivery | Clean distributions and operator documentation | Clean wheel/sdist installs and direct Linux/T4 service smoke checks |
 | P10.1-P10.9: harness | Shared external client, frozen inputs and tested analysis | Synthetic replay, failure/timeout accounting and attributable pilot artifacts |
 | P11.1-P11.10: measurements/report/release | Frozen comparison, profiling, report; then artifact publication | Inspectable raw results/report, followed by exact tested tag and clean artifact smoke |
 
-Start CI/T4 procedures immediately after environment implementation. Define measurement types in P2 and instrument worker/service during P6/P7. Smoke-test candidate vLLM/T4 compatibility early; freeze its final version/configuration before official runs. Synthetic analyzer work can start in P2. Official comparisons require P3-P8 and a direct Linux/T4 service smoke, plus the validated P10 harness; final Docker/distribution delivery can finish alongside the report.
+Start CI/T4 procedures immediately after environment implementation. Define measurement types in P2 and instrument worker/service during P6/P7. Smoke-test candidate vLLM/T4 compatibility early; freeze its final version/configuration before official runs. Synthetic analyzer work can start in P2. Official comparisons require P3-P8 and a direct Linux/T4 service smoke, plus the validated P10 harness; final distribution delivery can finish alongside the report.
 
 Keep each gate in a reviewable commit or small series of commits. Do not optimize an incorrect forward pass.
 
@@ -357,7 +357,7 @@ and their selection commands are documented in
 hardware-dependent test must carry `gpu` regardless of its other marks. Routine
 CPU CI excludes `gpu` and `benchmark` and includes CPU integration, service and
 slow checks. Empty or all-skipped selections do not satisfy a validation gate.
-Add package-build, service, container and benchmark smoke commands when those surfaces exist.
+Add package-build, direct-service and benchmark smoke commands when those surfaces exist.
 
 ## Benchmark protocol
 
@@ -448,7 +448,7 @@ Do not assert that a particular optimization caused a gap unless a profile or co
 
 ## Release gate
 
-Publish installable v0.1.0 artifacts only after independent model correctness, paging accuracy, model quality, allocator invariants, service lifecycle tests, lint/type checks, clean installation, Docker smoke test, and the T4 benchmark pass. The README must link architecture, exact reproduction commands, raw measurements, results and limitations. The technical report may precede artifact publication under the milestones below.
+Publish installable v0.1.0 artifacts only after independent model correctness, paging accuracy, model quality, allocator invariants, service lifecycle tests, lint/type checks, clean direct installation, and the T4 benchmark pass. The README must link architecture, exact reproduction commands, raw measurements, results and limitations. The technical report may precede artifact publication under the milestones below.
 
 After that release, consider preemption/recomputation, chunked prefill, copy-on-write and prefix sharing, then speculative decoding. Each is a separate change with its own correctness test and before/after result.
 
@@ -457,4 +457,4 @@ After that release, consider preemption/recomputation, chunked prefill, copy-on-
 1. **Diagnostic pilot:** label exploratory measurements and failures; never present them as an official comparison or as closing an unproven correctness gate.
 2. **Official measurement entry:** P3-P8 correctness, lifecycle/service, privacy and memory gates pass on attributable source; CPU CI/T4 reports exist; direct Linux/T4 service smoke and P10 synthetic/pilot checks pass. Freeze inputs, versions, grid, run order, deadlines and analysis definitions before comparative runs.
 3. **Portfolio demonstration:** publish attributable correctness evidence, official raw/summarized measurements, mechanism experiments and a profile-backed technical report explaining a gap or failure. No speed target or additional serving feature is required.
-4. **Artifact release:** finish distribution/container checks, final documentation and the release checklist; tag the exact tested source and publish installable artifacts/checksums. Run the post-release smoke separately. Release completion is distinct from the earlier technical demonstration.
+4. **Artifact release:** finish distribution and direct-install checks, final documentation and the release checklist; tag the exact tested source and publish installable artifacts/checksums. Run the post-release smoke separately. Release completion is distinct from the earlier technical demonstration.

@@ -1,84 +1,58 @@
 # PagedCore
 
-PagedCore is a learning-focused, single-GPU LLM inference engine for studying paged KV-cache management, continuous batching, and streaming generation on one NVIDIA T4.
+PagedCore is a small LLM inference engine for learning how paged KV caching,
+continuous batching, and streaming fit together. Its decoder stores the
+attention state of earlier tokens in a shared GPU memory pool. As requests
+arrive and finish, one worker assigns and reuses blocks from that pool and
+batches the next generation step across active requests.
 
-The v0.1.0 scope is intentionally narrow: a pinned TinyLlama checkpoint, a Llama-compatible FP16 decoder, greedy generation, a 2,048-token context, one model worker, and a local FastAPI/SSE interface. Correctness uses independent mathematics, model-component checks and paging invariants. Quality evaluation against the same checkpoint in vLLM is planned; HF comparisons are optional diagnostics. Paged decode is checked against independent FP64 attention and contiguous FP32-attention decode under [the numerical policy](docs/NUMERICAL_POLICY.md); the serving path owns its decoder and KV-cache behavior.
+The v0.1.0 target is one NVIDIA T4, one model worker, a pinned TinyLlama 1.1B
+checkpoint, FP16 model weights and KV cache, greedy generation, and a
+2,048-token context. The FastAPI service streams over HTTP to local clients.
+A clean Linux/T4 installation passed a one-token service smoke. See the
+[validation results](#validation-results) and [current status](docs/STATUS.md).
 
-## Status
+## Quick start
 
-As of November 16, 2026, **P5.3 batched paged decode and P5.4 guarded block-table
-traversal are complete** under the frozen v3 numerical policy. The
-[reviewed T4 run](docs/validation/2026-11-16-v3-complete-t4-review.md) passes
-830 CPU tests, all ten required GPU tests and all 45 cached-decode comparisons,
-with matching greedy choices and zero failures/errors/skips. Actual prompt
-lengths include 37/73/111/145; source hashes and raw logit/KV tensors are retained.
-Historical v2 failures keep their original conclusions.
-
-The [November 22 T4 review](docs/validation/2026-11-22-paged-generation-t4-review.md)
-closes **P5.6 generation behavior**. All six outputs and stop reasons matched.
-Eight logit comparisons exceeded the notebook's bound and remain recorded.
-The [November 22 workspace review](docs/validation/2026-11-22-paged-workspace-t4-review.md)
-closes **P5.7** for the tested pool, active limit and memory margin.
-**P6.1 request records and bounded queues** pass their CPU tests. The worker,
-HTTP/SSE, deployment, model-quality evaluation and performance comparisons remain planned.
-See [current status](docs/STATUS.md) and [the phase map](docs/VALIDATION_PLAN.md#build-order).
-
-## Development setup
-
-Use Python 3.11.15 and the committed `uv.lock` file. For the x86-64 Linux/CUDA 12.6 target (glibc 2.28 or newer):
+Use x86-64 Linux (glibc 2.28 or newer), a CUDA 12.6-compatible NVIDIA driver,
+Git, `uv`, and `curl`. The repository pins Python 3.11.15 and the package
+versions. The first install and model download need network access.
 
 ```bash
-uv sync --frozen --extra cuda
+git clone https://github.com/Anassbzdd/PagedCore.git
+cd PagedCore
+nvidia-smi -L
+uv sync --frozen --extra cuda --no-default-groups --no-editable
+CUDA_VISIBLE_DEVICES=0 uv run --no-sync pagedcore serve
 ```
 
-For CPU-only development and the allocator/scheduler test toolchain:
+Replace `0` with the T4 index from `nvidia-smi -L` if needed. The server binds
+to `localhost:8000` and prints its resolved settings before startup. It loads
+the weights and tokenizer from the pinned Hugging Face Hub revision and uses
+the local Hugging Face cache. Press Ctrl+C in the server terminal to stop it.
+
+### API example
+
+In a second terminal, wait for `/readyz` to return HTTP 200 before generating.
 
 ```bash
-uv sync --frozen --extra cpu --extra dev
+curl --fail http://localhost:8000/readyz
+curl --fail-with-body --no-buffer http://localhost:8000/v1/generate \
+  --header 'Content-Type: application/json' \
+  --data '{"prompt":"Hello","max_new_tokens":1,"ignore_eos":true}'
 ```
 
-The `cpu` and `cuda` extras are mutually exclusive. CPU-only checks do not validate GPU correctness, memory safety, or performance.
+This smoke request ignores end-of-sequence (EOS) so a successful response
+contains one `token` event followed by `done` with `finish_reason: "length"`.
+The default is `ignore_eos: false`. To reconstruct text, concatenate
+`text_delta` from each token event and the final done event. A delta can be empty
+while the tokenizer buffers text. Send a raw prompt string, and keep the
+tokenized prompt plus requested output within 2,048 tokens. Each request can
+ask for 1–256 output tokens. See the [HTTP and SSE contract](docs/SPEC.md#http-contract).
 
-Print the resolved, non-sensitive environment and PagedCore settings with:
-
-```bash
-uv run pagedcore env
-```
-
-On the target T4, verify the owned checkpoint/tokenizer and capture a prompt-free
-environment manifest with:
-
-```bash
-uv run --no-sync python -m scripts.verify_owned_checkpoint --output results/local/environment-manifest.json
-```
-
-Create `results/local/` first. The version-3 manifest records owned-forward smoke,
-pinned model/tokenizer identity, environment and source/lock provenance. It requires
-one CUDA-visible T4 and does not compare against an external model. Retain actual
-setup/commands and reports under the [evidence contract](docs/VALIDATION_PLAN.md#evidence-attribution).
-The `pagedcore verify` and `pagedcore oracle` commands are optional HF diagnostics.
-
-## Run the local service
-
-With the CUDA environment installed on the target T4, run:
-
-```bash
-uv run --no-sync pagedcore serve
-```
-
-The server binds to `localhost:8000` by default and prints its resolved settings as
-JSON before startup. Run `pagedcore serve --help` for listener, logging, capacity,
-and timeout options. Flags override matching [environment settings](docs/CONSTANTS.md#configuration-loading).
-Startup failures exit with a nonzero status.
-
-At startup the service loads the tokenizer and the model from the pinned
-Hugging Face Hub revision. On a cold cache this requires network access. The
-weight loader requests only `config.json` and `model.safetensors`; tokenizer
-loading fetches its own files. Hugging Face uses its local cache, configurable
-with `HF_HOME`. Set `HF_HUB_OFFLINE=1` after populating that cache to prevent Hub
-network requests; startup fails if required files are missing. Keep the cache
-accessible to the service user and avoid sharing a writable cache with
-untrusted users. The service listens on localhost by default.
+`GET /healthz` checks whether the HTTP process responds, `GET /readyz` checks
+whether the worker can accept requests, and `GET /metrics` returns aggregate
+JSON counters, latency summaries, and cache usage.
 
 ### Run in Docker on a T4
 
@@ -114,7 +88,8 @@ delay a healthy status. Use `docker logs pagedcore` to check startup progress,
 `curl --fail http://127.0.0.1:8000/readyz` to confirm readiness, and
 `docker stop pagedcore` to stop the server.
 
-From a clean checkout on the Linux T4 host, run both deployment smokes:
+Docker is optional and still needs a T4 smoke. To run the combined direct-install
+and container smoke, use a clean Linux/T4 checkout with a working Docker daemon.
 
 ```bash
 uv run --no-project --python 3.11.15 python scripts/smoke_deployment.py
@@ -124,16 +99,144 @@ The runner installs the locked CUDA environment in a temporary directory,
 builds the Docker image, and uses a fresh
 model cache for each path. It checks readiness, health, metrics, one streamed
 token and clean shutdown. The JSON report and service logs go under
-`results/local/deployment-*/`. Both paths must pass on a T4 before P9.5 is complete.
+`results/local/deployment-*/`.
 
-## Reproduce T4 paging accuracy
+## Architecture
 
-The [corrected v3 notebook](notebooks/paged_decode_v3_fixture_fix.ipynb) embeds
-the source from the reviewed November 16 T4 run. For a run on changed source,
-build a fresh notebook from your checkout. See the
-[T4 run and evidence instructions](results/README.md#retaining-a-new-run).
+```mermaid
+flowchart LR
+    Client -->|POST prompt| API[FastAPI validation and tokenization]
+    API --> Queue[Bounded FIFO queue]
+    Queue --> Worker[Single model worker]
+    Worker <-->|Block tables| Pool[(GPU KV block pool)]
+    Worker --> Mailbox[Per-request token mailbox]
+    Worker -->|Terminal outcome| Stream[SSE response]
+    Mailbox --> Stream
+    Stream -->|Token and completion events| Client
+```
+
+The worker cleans up finished and cancelled requests, then takes the first
+queued request if an active slot and enough cache capacity are available.
+It processes the whole prompt once (**prefill**) and then generates one step for
+the active batch (**decode**). Each request's block table maps its logical
+token blocks to physical blocks in the pool. For example, the first 32 cached
+tokens can occupy physical blocks 7 and 2 in that order. Decode reads those
+blocks through the table without gathering the whole history into one tensor.
+Only the worker changes cache ownership. See the [technical design](docs/DESIGN.md#scheduler-iteration).
+
+## Configuration
+
+```bash
+uv run --no-sync pagedcore serve --help
+uv run --no-sync pagedcore env
+```
+
+Server flags override matching `PAGEDCORE_*` environment variables. The
+`--port` flag defaults to `8000`. Set environment variables in the process
+environment. PagedCore does not load a `.env` file.
+
+| Setting | Server flag | Default |
+| --- | --- | --- |
+| Bind address | `--host` | `localhost` |
+| KV pool size | `--kv-pool-mib` | 8,192 MiB |
+| Free GPU memory required in addition to the pool at allocation | `--workspace-margin-mib` | 1,536 MiB |
+| Pending requests | `--max-pending-requests` | 64 |
+| Active sequences | `--max-active-sequences` | 32 |
+| Concurrent preprocessing requests | `--max-preprocessing-requests` | 4 |
+| Per-request token queue size | `--token-queue-size` | 32 |
+| Stream write and cooperative shutdown timeouts | `--stream-write-timeout-seconds`, `--shutdown-timeout-seconds` | 10 s each |
+
+The checkpoint, context and output limits, block size, and request body limit
+are fixed. See the [full settings and defaults](docs/CONSTANTS.md#configuration-loading).
+
+## Testing
+
+For CPU development, use a separate checkout or switch environments. The
+`cpu` and `cuda` extras are mutually exclusive.
+
+```bash
+uv sync --frozen --extra cpu --extra dev
+uv lock --check
+uv run --no-sync python -m ruff format --check .
+uv run --no-sync python -m ruff check .
+uv run --no-sync python -m mypy --strict src/pagedcore
+uv run --no-sync python -m pytest -m "not gpu and not benchmark" -ra
+```
+
+CPU tests exercise allocator, scheduler and HTTP behavior with CPU fixtures.
+From a clean Linux checkout with a T4 at GPU index `0`, run
+`bash scripts/validate_t4.sh` to collect CPU and GPU test reports, source and
+device details, and reference checks. For focused paged
+attention and decode accuracy, replay the [reviewed notebook](notebooks/paged_decode_v3_fixture_fix.ipynb)
+or build a fresh notebook from your revision. See the
+[T4 replay and evidence instructions](results/README.md#retaining-a-new-run)
+and [contributor checks](CONTRIBUTING.md#selecting-test-suites).
+
+## Benchmark reproduction
+
+The one-command benchmark runner and comparative results are pending. The
+protocol runs PagedCore and vLLM one at a time on the same idle T4 with pinned
+TinyLlama weights and tokenizer, FP16, and greedy decoding. The planned
+workloads pair about 128 prompt tokens with 32 output tokens and about 512
+with 128. Both servers receive the same raw prompts on shared arrival
+schedules. Verify identical tokenized prompt IDs and exact output lengths.
+Retain raw timings and all request outcomes, along with throughput and sampled
+GPU memory at each offered load.
+See the [benchmark protocol](docs/VALIDATION_PLAN.md#benchmark-protocol) for
+the workload, settings, and evidence required for official runs.
+
+## Validation results
+
+| Evidence | What the recorded run establishes |
+| --- | --- |
+| [December 16 direct install on T4](results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json) and [service log](results/validation/2026-12-16-p95-direct-t4/direct.log) | At `29d9ff8`, a clean Linux install with a cold model cache passed readiness, health, metrics, one streamed token and graceful shutdown using one visible T4. |
+| [November 16 paging accuracy on T4](docs/validation/2026-11-16-v3-complete-t4-review.md) | Ten GPU tests passed. All 45 cached-decode comparisons met the recorded v3 bounds, with matching greedy choices on shared token histories. |
+| [November 22 generation on T4](docs/validation/2026-11-22-paged-generation-t4-review.md) | All six token sequences and stop reasons matched the contiguous reference. Eight logit comparisons exceeded the notebook's bound. |
+| [November 22 workspace and page reuse on T4](docs/validation/2026-11-22-paged-workspace-t4-review.md) | The workspace and reuse workloads passed for the tested pool, active limit, and memory margin. |
+
+See the [evidence index](results/README.md) for raw artifacts and replay
+instructions and the [numerical policy](docs/NUMERICAL_POLICY.md) for the
+independent attention and contiguous decode checks.
+
+## Privacy
+
+Prompt text enters through the request body. Generated text and token IDs are
+returned to the client in the stream. PagedCore keeps prompt and generated text
+and token IDs out of lifecycle logs, metrics, and benchmark records. Lifecycle
+logs include request IDs, counts, timings, and outcome codes. A cold model cache
+contacts Hugging Face to download assets. After populating the cache, set
+`HF_HUB_OFFLINE=1` to prevent Hub requests. The HTTP server is intended for use
+on loopback and has no authentication or tenant isolation.
+
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| Startup fails or `/readyz` returns 503 | Check the server output and run `uv run --no-sync pagedcore env`. Confirm the CUDA environment is installed, the selected T4 is visible, and model initialization has completed. |
+| Checkpoint files are missing | Allow Hub access on the first run. With `HF_HOME` or offline mode, check that the service user can access the populated cache for the pinned revision. |
+| Startup reports insufficient GPU memory | Check `nvidia-smi` for other GPU processes. Startup needs room for the model, KV pool, and workspace margin. |
+| Generation returns HTTP 413 or 422 | Inspect the error code. Shorten the prompt or requested output for a context or KV-capacity error. For a body-size error, keep the JSON request within 256 KiB. |
+| Generation returns HTTP 429 or the stream ends early | Check the error code and `/metrics` for capacity pressure. A stalled client can be cancelled as `slow_consumer`. Read the stream continuously and check lifecycle logs for the outcome. |
+
+See the [stable error codes](docs/CONSTANTS.md#stable-error-codes).
+
+## Limitations
+
+- The runtime serves one pinned model on one T4, with greedy generation and a
+  local HTTP API. Sampling, quantization, multi-GPU serving, and vLLM API
+  compatibility are outside the MVP.
+- Strict arrival order means a large request at the front can hold up smaller
+  requests. Processing a whole prompt before the next decode step can delay
+  tokens for requests already streaming.
+- Worst-case service memory, long-running T4 restart behavior, and the CUDA
+  container smoke still have open validation work. Held-out model quality,
+  comparative performance, and release acceptance are pending. See the
+  [current evidence and open work](docs/STATUS.md).
 
 ## Project documents
+
+- [Operator guide](docs/OPERATOR.md)
+- [Developer guide](docs/DEVELOPER.md)
 
 - [Implementation and evidence status](docs/STATUS.md)
 - [MVP specification](docs/SPEC.md)
@@ -147,11 +250,9 @@ build a fresh notebook from your checkout. See the
 
 ```text
 src/pagedcore/       importable runtime package
-tests/unit/           CPU unit and synthetic integration checks
-tests/gpu/            T4 reference, dense decoder and KV storage checks
-benchmarks/           placeholder for future workloads and runners
+tests/                CPU, HTTP service, and T4 correctness checks
 scripts/              developer and validation utilities
-results/              retained validation evidence; benchmarks are pending
+results/              retained validation evidence
 ```
 
 Commit only reviewed, reproducible evidence under `results/`. Generated local benchmark output belongs under `results/local/` and is ignored by Git; see [results/README.md](results/README.md) for the policy.

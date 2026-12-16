@@ -143,4 +143,4 @@ Error codes are lowercase `snake_case` strings and are part of the API contract.
 
 `client_disconnected` is recorded internally and does not require a final SSE event.
 
-Use the JSON envelopes and validation order in [SPEC.md](SPEC.md#http-contract). These codes are future HTTP/stream contracts; the current verifier CLI is not an implementation of that API.
+See the [HTTP contract](SPEC.md#http-contract) for JSON envelopes and validation order.

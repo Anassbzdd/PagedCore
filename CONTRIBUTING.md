@@ -35,7 +35,7 @@ and checks imports, default configuration, CLI help and environment diagnostics
 outside the checkout. To repeat the installation checks after building, run
 `uv run --no-sync python scripts/check_distributions.py dist`. The environments
 resolve package dependencies independently and require access to package indexes.
-CPU CI does not certify T4 execution or the Linux/CUDA service and container gates.
+CPU CI does not certify T4 execution or the Linux/CUDA direct-install and service gates.
 
 On a clean Linux/T4 checkout with Git and `uv` available, run
 `bash scripts/validate_t4.sh` to retain setup/command logs, device identity, CPU and

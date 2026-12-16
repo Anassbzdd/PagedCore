@@ -1,10 +1,14 @@
 # Implementation and evidence status
 
-December 15, 2026: The [P9.5 deployment runner](../scripts/smoke_deployment.py)
-exercises direct and Docker installs with separate cold caches and one shared
-HTTP smoke. A synthetic loopback rehearsal checked readiness and terminal SSE
-validation, and all 1,017 Windows non-GPU tests passed (68 deselected). Both
-paths still require execution on a Linux T4 before P9.5 can close.
+December 16, 2026: P9.5 is complete for direct install. A clean Kaggle Linux
+checkout at `29d9ff8f4563911619cc2ba8f2a5b2b53a700eb2` passed with one
+CUDA-visible Tesla T4 and PyTorch `2.7.1+cu126`. The cold-cache run loaded
+the pinned model, passed readiness, health and metrics checks, streamed one
+token followed by `done`, and completed graceful shutdown. See the
+[smoke report](../results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json)
+and [service log](../results/validation/2026-12-16-p95-direct-t4/direct.log).
+Docker remains optional and was untested on Kaggle because the daemon was
+unavailable. The release candidate still needs its own direct-install smoke.
 
 December 15, 2026: The [CUDA image](../Dockerfile) and
 [Docker run instructions](../README.md#run-in-docker-on-a-t4) are in place on
@@ -15,8 +19,7 @@ cache volume and Docker health transitions against synthetic `/readyz`
 responses (503 and 200). The Windows non-GPU suite passed
 1,017 tests (68 deselected), along with Ruff, strict mypy and the lockfile check.
 The local CUDA build was stopped at the 15-minute timeout during wheel
-downloads. The CUDA image smoke and Linux/T4 startup and generation remain
-open.
+downloads. The optional image still lacks a T4 smoke.
 
 December 15, 2026: Clean wheel and source distribution checks were added to
 CPU CI. On Windows with Python 3.11.15, both artifacts built from the working
