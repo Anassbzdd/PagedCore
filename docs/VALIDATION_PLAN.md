@@ -369,6 +369,52 @@ Create a checked-in workload file with deterministic prompts of approximately 12
 
 Before each backend's pilot, verify exact prompt IDs, special-token behavior, resolved KV dtype, context/output limits and EOS policy. Smoke-test candidate vLLM compatibility early; pin the exact release and confirm that its flags implement the frozen policy rather than assuming latest-version behavior. Exclude unsupported cells with a recorded reason instead of silently changing precision or workloads.
 
+The frozen workloads contain 100 distinct synthetic raw prompts each, generated
+in short-then-long order with seed `20261216`. Each JSONL row stores the raw
+prompt, its exact token count including BOS, the requested output count as
+`max_new_tokens`, and `ignore_eos=true`. The vLLM adapter must map the output
+count to `max_tokens` and send the same EOS policy.
+
+| Workload | Prompt / requested output tokens | SHA-256 (UTF-8 with LF line endings) |
+| --- | --- | --- |
+| [Short](../benchmarks/workloads/short.jsonl) | 128 / 32 | `e0f36a62c1efff3d8d5a3647f2301a6ba37391bbfd9772152a9a8adc523f5268` |
+| [Long](../benchmarks/workloads/long.jsonl) | 512 / 128 | `64a1e24a1b32e9e4fad0886c175c8dc8a4a3ee7d4e742047581f833e5ba309ce` |
+
+Run `uv run --no-sync python benchmarks/workloads/generate.py` in a synced
+PagedCore environment to verify every row with the pinned tokenizer and
+print both hashes. Pass `--write` to regenerate the files. The verifier
+uses the service tokenizer path with special tokens enabled and truncation
+disabled. The paired pilot checks live prompt IDs and observed output counts.
+
+### Planned benchmark layout
+
+```text
+benchmarks/
+  workloads/
+    short.jsonl
+    long.jsonl
+  schedules/
+  adapters/
+    pagedcore.py
+    vllm.py
+  client.py
+  analysis.py
+  config.toml
+  run.py
+tests/
+  benchmarks/
+docs/
+  benchmark-guide.md
+```
+
+Add each file when its benchmark task needs it. The adapters translate
+backend requests and stream events. The shared client owns dispatch, clocks,
+deadlines and outcome capture so both servers use the same measurement rules.
+Keep metric calculations and aggregation in `analysis.py` until they warrant
+separate modules. Use `config.toml` for run settings and keep generated
+evidence under `results/`. The benchmark guide should cover reproduction
+commands and how to read the evidence.
+
 ### Comparison preflight
 
 The candidate is vLLM **0.21.0**, pinned to its Linux AMD64 image digest

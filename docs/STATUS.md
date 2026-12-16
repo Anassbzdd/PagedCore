@@ -1,10 +1,28 @@
 # Implementation and evidence status
 
-December 16, 2026: The [comparison preflight](VALIDATION_PLAN.md#comparison-preflight)
-pins the vLLM 0.21.0 candidate image and launch flags. The prompt ID and forced
-EOS probe accepted matching mock responses and rejected injected mismatches.
-The live probe, paired T4 smoke, resolved vLLM engine and KV values, and host
-environment freeze remain open.
+December 16, 2026: The [frozen benchmark workloads](VALIDATION_PLAN.md#benchmark-protocol)
+have 100 raw prompts each at exactly 128 and 512 TinyLlama tokens including BOS.
+The pinned tokenizer verified all 200 prompts on CPU in the working tree based
+on `a409dde`. Both workloads request fixed output lengths (32 and 128) with
+`ignore_eos=true`. The paired T4 pilot still needs to verify live prompt IDs
+and observed output counts for these workloads.
+
+December 16, 2026: The [Kaggle T4 comparison preflight](../results/validation/2026-12-16-p10-1-kaggle-t4.zip)
+at `a409ddec06b43bf9d4afb8247f5ff359780eaad3` passed the PagedCore deployment
+smoke and the live prompt ID and forced EOS checks for six public fixtures
+against the vLLM 0.21.0 wheel. The retry used a numeric CUDA device selector
+and a local CUDA driver library link for FlashInfer. The archive retains
+startup logs, resolved engine settings, dependencies, and GPU memory samples.
+Both servers returned to 0 MiB after shutdown. PagedCore used 23,831 FP16 KV
+blocks and peaked at 10,643 MiB. vLLM used 30,659 FP16 KV blocks and peaked at
+14,133 MiB, exceeding the preflight's 13,824 MiB sampled ceiling by 309 MiB
+with `--gpu-memory-utilization 0.90`. The
+[0.87 retry](../results/validation/2026-12-16-p10-1-kaggle-t4-087.zip)
+passed the same six prompt ID and EOS checks on the same T4. It used
+29,357 FP16 KV blocks (10,581,671,936 bytes), peaked at 13,693 MiB
+across 865 samples, and returned to 0 MiB after shutdown. The official plan
+still pins 0.90. Adopting the wheel-based 0.87 configuration for official
+runs requires updating the protocol and freezing the tested environment.
 
 December 16, 2026: P9.5 is complete for direct install. A clean Kaggle Linux
 checkout at `29d9ff8f4563911619cc2ba8f2a5b2b53a700eb2` passed with one
