@@ -415,6 +415,18 @@ separate modules. Use `config.toml` for run settings and keep generated
 evidence under `results/`. The benchmark guide should cover reproduction
 commands and how to read the evidence.
 
+The [shared client](../benchmarks/client.py) accepts requests with scheduled
+arrival times on the running event loop's monotonic clock. Each request gets
+its own dispatch task and a deadline measured from actual dispatch. The
+[adapter tests](../tests/benchmarks/test_client.py) exercise both HTTP and SSE
+contracts on CPU. The vLLM adapter requests cumulative usage on streamed
+chunks to retain partial counts and requires final usage plus `[DONE]` for
+completion. PagedCore verifies consecutive token indices against its final
+count. PagedCore's SSE response does not report prompt length, so its result
+records the verified workload length as the expected count and leaves the
+observed count unset. Before live comparison, the preflight still verifies
+prompt IDs separately. [Pinned vLLM streaming implementation](https://github.com/vllm-project/vllm/blob/v0.21.0/vllm/entrypoints/openai/completion/serving.py).
+
 ### Comparison preflight
 
 The candidate is vLLM **0.21.0**, pinned to its Linux AMD64 image digest
