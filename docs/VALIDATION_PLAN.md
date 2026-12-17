@@ -502,6 +502,24 @@ does not establish compatibility.
 
 ### Offered load
 
+Generate one schedule file per workload, offered rate and repetition. For
+example, to prepare a pilot repetition at 4 requests per second:
+
+```bash
+uv run --no-sync python -m benchmarks.schedules.generate \
+  --workload benchmarks/workloads/short.jsonl --rate 4 --seed 1001 \
+  --repetition 1 --output results/local/short-4rps-rep1.json
+```
+
+The schedule pairs workload rows in file order with cumulative exponential
+gaps, including the wait from the run origin to the first arrival. It stores
+relative offsets in seconds, the workload hash, rate, seed and repetition.
+Use a distinct arrival seed and output path for each repetition. For each
+backend, pass the same saved schedule and workload to
+`load_requests(schedule, workload, start_at=...)` with that run's monotonic
+clock origin, then pass those requests to the shared client. The client
+dispatches them independently of in-flight requests.
+
 For each workload:
 
 1. Pilot both servers, then freeze a common offered-request-rate grid that includes an uncongested point and at least one point near saturation. Use Poisson arrivals (`burstiness=1.0`) from saved per-repetition seeds and no client-side concurrency cap. Publish the chosen grid before inspecting comparative results.

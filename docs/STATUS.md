@@ -1,13 +1,20 @@
 # Implementation and evidence status
 
+December 17, 2026: The [offered-load schedule tool](../benchmarks/schedules/generate.py)
+generates seeded Poisson arrival offsets and replays the same saved offsets
+against the same workload on both backends. All 16 benchmark-client and
+schedule tests passed on CPU in the working tree based on `576b677`. A CLI
+smoke generated 100 arrivals for the frozen short workload and matched its
+documented hash. The paired live T4 pilot and official offered-rate grid
+remain open. The next benchmark task is capturing complete run evidence.
+
 December 17, 2026: The [external benchmark client](../benchmarks/client.py)
 uses one scheduler, SSE parser, clock, deadline policy and result schema for
 PagedCore and vLLM. Eleven [CPU tests](../tests/benchmarks/test_client.py) on the
 working tree based on `4b38f1a` passed with simulated HTTP streams. They cover
 raw prompt mapping, overlapping dispatch, output chunk timing, token counts,
 failures and partial output at the deadline. The offline routine CPU rerun
-passed all 1,017 tests. The paired live T4 pilot remains open. The next
-benchmark task is precomputing the offered-load schedules.
+passed all 1,017 tests. The paired live T4 pilot remains open.
 
 December 16, 2026: The [frozen benchmark workloads](VALIDATION_PLAN.md#benchmark-protocol)
 have 100 raw prompts each at exactly 128 and 512 TinyLlama tokens including BOS.
