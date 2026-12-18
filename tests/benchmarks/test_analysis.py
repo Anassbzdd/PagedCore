@@ -66,6 +66,7 @@ def test_analysis_uses_observed_events_and_keeps_failed_attempts(tmp_path: Path)
     assert vram["measurement"]["failed_reads"] == 1
     assert vram["warmup"]["absolute_peak_bytes"] is None
 
+
 def test_analysis_reports_missing_metrics_without_inventing_values(tmp_path: Path) -> None:
     request = RequestResult(0, 10, 10, 20, (), 11, 128, None, 5, None, "completed", None, 200)
     records = [
@@ -113,7 +114,9 @@ def test_analysis_keeps_runs_with_no_successes(tmp_path: Path) -> None:
     path = _write_repetition(
         tmp_path / "run.jsonl",
         [
-            RequestResult(0, 10, 11, 13, (), 12, 128, None, 2, None, "rejected", "http_status", 429),
+            RequestResult(
+                0, 10, 11, 13, (), 12, 128, None, 2, None, "rejected", "http_status", 429
+            ),
             RequestResult(1, 11, 12, 14, (13,), 15, 128, None, 2, 1, "failed", "timeout", 200),
         ],
     )
@@ -148,7 +151,9 @@ def test_analysis_rejects_evidence_that_cannot_account_for_every_attempt(
         tmp_path / "run.jsonl",
         [
             RequestResult(0, 10, 11, 13, (11, 12), 12, 128, 128, 2, 2, "completed", None, 200),
-            RequestResult(1, 11, 12, 14, (), 13, 128, None, 2, None, "rejected", "http_status", 429),
+            RequestResult(
+                1, 11, 12, 14, (), 13, 128, None, 2, None, "rejected", "http_status", 429
+            ),
         ],
     )
     records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]

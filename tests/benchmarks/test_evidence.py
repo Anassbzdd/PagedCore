@@ -4,9 +4,11 @@ from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 
 import httpx
 import pytest
+from benchmarks.analysis import analyze_run
 from benchmarks.schedules.generate import generate_schedule
 
 from benchmarks import evidence
@@ -14,15 +16,23 @@ from benchmarks import evidence
 pytestmark = [pytest.mark.benchmark, pytest.mark.asyncio]
 
 
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize(
+    ("backend", "cancel"), [("pagedcore", False), ("vllm", False), ("pagedcore", True)]
+)
 async def test_run_persists_private_safe_evidence_through_shutdown(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: Literal["pagedcore", "vllm"],
+    cancel: bool,
 ) -> None:
-    prompt = "private prompt"
+    prompts = [" private prompt\n", "private prompt rejected", "private prompt failed"]
     workload = tmp_path / "workload.jsonl"
     workload.write_text(
-        (json.dumps(dict(prompt=prompt, prompt_tokens=4, max_new_tokens=2, ignore_eos=True)) + "\n")
-        * 2,
+        "".join(
+            json.dumps(dict(prompt=prompt, prompt_tokens=4, max_new_tokens=2, ignore_eos=True))
+            + "\n"
+            for prompt in prompts
+        ),
         encoding="utf-8",
         newline="\n",
     )
@@ -64,27 +74,43 @@ async def test_run_persists_private_safe_evidence_through_shutdown(
                 await asyncio.sleep(0.01)
 
     dispatched = asyncio.Event()
+    sent_prompts: list[str] = []
 
     async def handle(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content)["prompt"] == prompt
+        payload = json.loads(request.content)
+        sent_prompts.append(payload["prompt"])
+        assert payload["ignore_eos"] is True
+        if backend == "pagedcore":
+            assert request.url.path == "/v1/generate"
+            assert payload["max_new_tokens"] == 2
+        else:
+            assert request.url.path == "/v1/completions"
+            assert payload["max_tokens"] == 2
+            assert payload["add_special_tokens"] is True
         await wait_for_sample("measurement")
-        first_request = not dispatched.is_set()
         dispatched.set()
         if cancel:
             await asyncio.Future[None]()
-        if first_request:
-            return httpx.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                text=(
-                    'event: token\ndata: {"request_id":"backend-id","index":0,'
-                    '"token_id":123456789,"text_delta":"private output"}\n\n'
-                    'event: token\ndata: {"request_id":"backend-id","index":1,"text_delta":""}\n\n'
-                    'event: done\ndata: {"request_id":"backend-id","output_tokens":2,'
-                    '"finish_reason":"length","text_delta":""}\n\n'
-                ),
+        if payload["prompt"] == prompts[1]:
+            return httpx.Response(429, text="private output")
+        if payload["prompt"] == prompts[2]:
+            raise httpx.ReadError("private output")
+        assert payload["prompt"] == prompts[0]
+        if backend == "pagedcore":
+            stream = (
+                'event: token\ndata: {"request_id":"backend-id","index":0,'
+                '"token_id":123456789,"text_delta":"private output"}\n\n'
+                'event: token\ndata: {"request_id":"backend-id","index":1,"text_delta":""}\n\n'
+                'event: done\ndata: {"request_id":"backend-id","output_tokens":2,'
+                '"finish_reason":"length","text_delta":""}\n\n'
             )
-        return httpx.Response(429, text="private output")
+        else:
+            stream = (
+                'data: {"choices":[{"index":0,"text":"private output","finish_reason":"length"}]}\n\n'
+                'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}\n\n'
+                "data: [DONE]\n\n"
+            )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=stream)
 
     async def run() -> None:
         async with evidence.capture_run(
@@ -93,9 +119,7 @@ async def test_run_persists_private_safe_evidence_through_shutdown(
             workload=workload,
             schedule=schedule,
             gpu_uuid="GPU-test",
-            provenance=evidence.RunProvenance(
-                "pagedcore", 2, {"server": ("pagedcore", "serve")}, {}
-            ),
+            provenance=evidence.RunProvenance(backend, 2, {"server": (backend, "serve")}, {}),
             timeout_seconds=2,
         ) as capture:
             await wait_for_sample("startup")
@@ -120,7 +144,7 @@ async def test_run_persists_private_safe_evidence_through_shutdown(
     assert manifest["workload_sha256"] == sha256(workload.read_bytes()).hexdigest()
     assert manifest["schedule_sha256"] == sha256(schedule.read_bytes()).hexdigest()
     assert manifest["run_order"] == 2
-    assert manifest["commands"] == {"server": ["pagedcore", "serve"]}
+    assert manifest["commands"] == {"server": [backend, "serve"]}
     assert manifest["request_timeout_seconds"] == 2
     assert manifest["idle_baseline_bytes"] == 123
     assert manifest["device_total_bytes"] == 1000
@@ -135,21 +159,49 @@ async def test_run_persists_private_safe_evidence_through_shutdown(
         assert current["gap_seconds"] == current["sampled_at"] - previous["sampled_at"]
 
     requests = {row["request_id"]: row for row in records if row["kind"] == "request"}
-    assert requests.keys() == {0, 1}
-    first, second = requests[0], requests[1]
+    assert requests.keys() == {0, 1, 2}
+    first, second, third = (requests[index] for index in range(3))
+    measurement_start = next(
+        row["at"] for row in records if row["kind"] == "phase" and row["phase"] == "measurement"
+    )
+    saved_offsets = json.loads(schedule.read_text(encoding="utf-8"))["arrival_offsets_seconds"]
+    assert [requests[index]["scheduled_at"] for index in range(3)] == [
+        measurement_start + offset for offset in saved_offsets
+    ]
     assert first["deadline_at"] == first["dispatched_at"] + 2
     if cancel:
-        assert [first["reason"], second["reason"]] == ["cancelled", "cancelled"]
-        assert second["dispatched_at"] is None
-        assert second["deadline_at"] is None
+        assert [first["reason"], second["reason"], third["reason"]] == ["cancelled"] * 3
+        assert second["dispatched_at"] is third["dispatched_at"] is None
+        assert second["deadline_at"] is third["deadline_at"] is None
+        with pytest.raises(ValueError, match="Expected complete"):
+            analyze_run(output)
     else:
-        assert [first["outcome"], second["outcome"]] == ["completed", "rejected"]
+        assert sorted(sent_prompts) == sorted(prompts)
+        assert [first["outcome"], second["outcome"], third["outcome"]] == [
+            "completed",
+            "rejected",
+            "failed",
+        ]
+        assert second["http_status"] == 429
+        assert third["reason"] == "transport_error"
         assert first["observed_output_tokens"] == 2
         [event_at] = first["output_event_times"]
         assert first["scheduled_at"] <= first["dispatched_at"] <= event_at <= first["terminal_at"]
+        summary = analyze_run(output)
+        counts = summary["counts"]
+        assert counts["attempted"] == 3
+        assert counts["completed"] == counts["rejected"] == counts["failed"] == 1
+        assert counts["failures_by_reason"] == {"transport_error": 1}
+        assert summary["error_or_rejection_rate"] == pytest.approx(2 / 3)
+        latency = summary["latency_seconds"]
+        assert latency["ttft"]["p50"] == event_at - first["dispatched_at"]
+        assert latency["terminal_overhead"]["p50"] == first["terminal_at"] - event_at
+        assert latency["observed_output_itl"]["p50"] is None
+        assert latency["tpot"]["p50"] == 0
     raw = output.read_text(encoding="utf-8")
     assert all(
-        secret not in raw for secret in (prompt, "private output", "123456789", "backend-id")
+        secret not in raw
+        for secret in ("private prompt", "private output", "123456789", "backend-id")
     )
     assert records[-1]["kind"] == "end"
     assert records[-1]["complete"] is not cancel

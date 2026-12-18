@@ -600,6 +600,27 @@ interval. The summary reports the seed, resample count, and valid and missing
 repetition counts. A metric's interval is `null` when fewer than five
 repetitions were supplied or any repetition lacks that metric's rate.
 
+### Harness validation
+
+Run `uv run --no-sync python -m pytest -m "benchmark and not gpu" -ra`.
+The [analysis tests](../tests/benchmarks/test_analysis.py) check hand-computed
+timing and throughput against synthetic evidence, including missing timings,
+zero completions and invalid request records. The
+[capture tests](../tests/benchmarks/test_evidence.py) replay a saved schedule
+through both adapters with simulated HTTP and NVML. They feed the resulting
+JSONL into the analyzer to check that rejections and transport failures survive
+recording and appear in the summary.
+
+For the manual pilot comparison, run both servers in turn on one T4 using the
+same saved workload and schedule. For each JSONL file, count outcomes by
+scheduled request ID and check the input hashes against the paired run.
+Recalculate TTFT, observed-output gaps and terminal overhead from a completed
+request, then check their contribution to the summary's counts and percentiles.
+Recalculate throughput from completed tokens and requests over the scheduled
+arrival-to-final-terminal/deadline interval. Check the sampled VRAM peak and
+idle subtraction against the NVML rows. Retain the JSONL, summaries and manual
+comparison with the pilot evidence.
+
 ### Mechanism experiments
 
 The default 8,192 MiB pool exceeds the maximum KV reservation allowed by 32 active/context-bounded requests: 1,408 MiB. The fixed workloads use about 110/440 MiB at that active limit. These derived capacities cannot demonstrate credit pressure under default settings.

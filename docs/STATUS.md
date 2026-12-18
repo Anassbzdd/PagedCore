@@ -1,5 +1,16 @@
 # Implementation and evidence status
 
+December 18, 2026: [Benchmark harness validation](VALIDATION_PLAN.md#harness-validation)
+passed 29 CPU tests on the working tree based on `24d73af`. A manual HTTP
+loopback comparison exercised both adapters with scripted streams and mocked
+NVML. Each summary matched the raw counts of one completion, one rejection,
+one incomplete stream and one partial output token. Hand calculations matched
+the recorded latency, throughput and sampled VRAM formulas. Ruff and strict mypy
+passed. The routine CPU suite passed 1,016 tests and failed the service
+rendering-failure test, which passed on isolated retry. The paired T4 pilot still
+needs live prompt ID and output count checks, NVML capture and comparison of the
+raw evidence with the summaries.
+
 December 18, 2026: [Benchmark statistical safeguards](VALIDATION_PLAN.md#client-timing-and-accounting)
 report metric-specific observation counts, withhold p99 below 1,000 observations,
 and bootstrap throughput from whole repetitions. All 22 benchmark tests and
