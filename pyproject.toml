@@ -41,6 +41,7 @@ dev = [
     "httpx",
     "hypothesis",
     "mypy",
+    "nvidia-ml-py>=13.620.70",
     "pytest",
     "pytest-asyncio",
     "ruff",

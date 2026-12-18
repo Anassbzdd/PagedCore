@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterable, AsyncIterator, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import Literal, Protocol
@@ -40,7 +40,8 @@ class ScheduledRequest:
 class RequestResult:
     request_id: int
     scheduled_at: float
-    dispatched_at: float
+    dispatched_at: float | None
+    deadline_at: float | None
     output_event_times: tuple[float, ...]
     terminal_at: float
     expected_prompt_tokens: int
@@ -120,12 +121,10 @@ async def _dispatch(
     adapter: Adapter,
     request: ScheduledRequest,
     timeout_seconds: float,
+    on_result: Callable[[RequestResult], None] | None,
 ) -> RequestResult:
     clock = asyncio.get_running_loop().time
-    while (delay := request.scheduled_at - clock()) > 0:
-        await asyncio.sleep(delay)
-    payload = adapter.payload(request)
-    dispatched_at = clock()
+    dispatched_at = deadline_at = None
     output_times: list[float] = []
     output_tokens: int | None = None
     prompt_tokens: int | None = None
@@ -133,8 +132,13 @@ async def _dispatch(
     outcome: Literal["completed", "rejected", "failed"] = "failed"
     reason: str | None = "incomplete_stream"
     try:
+        while (delay := request.scheduled_at - clock()) > 0:
+            await asyncio.sleep(delay)
+        payload = adapter.payload(request)
+        dispatched_at = clock()
+        deadline_at = dispatched_at + timeout_seconds
         async with (
-            asyncio.timeout_at(dispatched_at + timeout_seconds),
+            asyncio.timeout_at(deadline_at),
             http.stream(
                 "POST", adapter.path, json=payload, headers={"Accept": "text/event-stream"}
             ) as response,
@@ -150,6 +154,8 @@ async def _dispatch(
                     raise StreamFailure("invalid_content_type")
                 async for observation in adapter.observations(_frames(response)):
                     received_at = clock()
+                    if observation.has_output:
+                        output_times.append(received_at)
                     if observation.prompt_tokens is not None:
                         prompt_tokens = observation.prompt_tokens
                         if prompt_tokens != request.prompt_tokens:
@@ -159,8 +165,6 @@ async def _dispatch(
                         if not (output_tokens or 0) <= count <= request.max_new_tokens:
                             raise StreamFailure("output_count_mismatch")
                         output_tokens = count
-                    if observation.has_output:
-                        output_times.append(received_at)
                     if observation.finish_reason is not None:
                         if observation.finish_reason != "length":
                             raise StreamFailure("unexpected_finish_reason")
@@ -171,6 +175,9 @@ async def _dispatch(
                         break
                 else:
                     terminal_at = clock()
+    except asyncio.CancelledError:
+        terminal_at = clock()
+        outcome, reason = "failed", "cancelled"
     except TimeoutError:
         terminal_at = clock()
         outcome, reason = "failed", "timeout"
@@ -181,10 +188,15 @@ async def _dispatch(
         terminal_at = clock()
         outcome, reason = "failed", "transport_error"
 
-    return RequestResult(
+    except Exception:
+        terminal_at = clock()
+        outcome, reason = "failed", "client_error"
+
+    result = RequestResult(
         request.request_id,
         request.scheduled_at,
         dispatched_at,
+        deadline_at,
         tuple(output_times),
         terminal_at,
         request.prompt_tokens,
@@ -195,6 +207,9 @@ async def _dispatch(
         reason,
         status,
     )
+    if on_result is not None:
+        on_result(result)
+    return result
 
 
 async def run_requests(
@@ -204,24 +219,50 @@ async def run_requests(
     *,
     timeout_seconds: float,
     transport: httpx.AsyncBaseTransport | None = None,
+    on_result: Callable[[RequestResult], None] | None = None,
 ) -> list[RequestResult]:
     """Dispatch at absolute event-loop times and return results in input order."""
     if not isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("Request deadline must be finite and positive")
     if len({request.request_id for request in requests}) != len(requests):
         raise ValueError("Scheduled request IDs must be unique")
-    async with (
-        httpx.AsyncClient(
-            base_url=base_url,
-            limits=httpx.Limits(max_connections=None),
-            timeout=None,
-            trust_env=False,
-            transport=transport,
-        ) as http,
-        asyncio.TaskGroup() as group,
-    ):
-        tasks = [
-            group.create_task(_dispatch(http, adapter, request, timeout_seconds))
-            for request in requests
-        ]
+    tasks: list[asyncio.Task[RequestResult]] = []
+    try:
+        async with (
+            httpx.AsyncClient(
+                base_url=base_url,
+                limits=httpx.Limits(max_connections=None),
+                timeout=None,
+                trust_env=False,
+                transport=transport,
+            ) as http,
+            asyncio.TaskGroup() as group,
+        ):
+            for request in requests:
+                tasks.append(
+                    group.create_task(_dispatch(http, adapter, request, timeout_seconds, on_result))
+                )
+    finally:
+        if on_result is not None:
+            stopped_at = asyncio.get_running_loop().time()
+            for request, task in zip(requests, tasks, strict=False):
+                # A task cancelled before its coroutine starts cannot record itself.
+                if task.cancelled():
+                    on_result(
+                        RequestResult(
+                            request.request_id,
+                            request.scheduled_at,
+                            None,
+                            None,
+                            (),
+                            stopped_at,
+                            request.prompt_tokens,
+                            None,
+                            request.max_new_tokens,
+                            None,
+                            "failed",
+                            "cancelled",
+                            None,
+                        )
+                    )
     return [task.result() for task in tasks]

@@ -53,8 +53,17 @@ def generate_schedule(
 
 def load_requests(schedule: Path, workload: Path, *, start_at: float) -> list[ScheduledRequest]:
     """Replay saved offsets against an event-loop clock origin supplied by the caller."""
+    requests, _, _ = load_replay(schedule, workload, start_at=start_at)
+    return requests
+
+
+def load_replay(
+    schedule: Path, workload: Path, *, start_at: float
+) -> tuple[list[ScheduledRequest], str, str]:
+    """Return the replay and hashes of the inputs actually parsed."""
     workload_hash, rows = _read_workload(workload)
-    data = json.loads(schedule.read_text(encoding="utf-8"))
+    schedule_bytes = schedule.read_bytes()
+    data = json.loads(schedule_bytes.decode("utf-8"))
     if not isinstance(data, dict) or data.get("workload_sha256") != workload_hash:
         raise ValueError("Schedule does not match the workload SHA-256")
     offsets = data.get("arrival_offsets_seconds")
@@ -90,7 +99,7 @@ def load_requests(schedule: Path, workload: Path, *, start_at: float) -> list[Sc
                 payload["max_new_tokens"],
             )
         )
-    return requests
+    return requests, workload_hash, sha256(schedule_bytes).hexdigest()
 
 
 def main() -> None:

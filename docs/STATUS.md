@@ -1,12 +1,36 @@
 # Implementation and evidence status
 
+December 18, 2026: [Benchmark statistical safeguards](VALIDATION_PLAN.md#client-timing-and-accounting)
+report metric-specific observation counts, withhold p99 below 1,000 observations,
+and bootstrap throughput from whole repetitions. All 22 benchmark tests and
+1,017 routine tests passed on CPU in the working tree based on `c5dfb4f`.
+Ruff and strict mypy also passed. The
+[analysis tests](../tests/benchmarks/test_analysis.py) check the 999/1,000
+observation boundary, seeded intervals, and insufficient or missing repetition
+data. The next benchmark gate is harness validation, including a paired T4 pilot.
+
+December 17, 2026: [Benchmark analysis](VALIDATION_PLAN.md#client-timing-and-accounting)
+summarizes one complete repetition from raw evidence, including observed-output
+latencies, deadline-aware throughput, all request outcomes, and sampled VRAM.
+All 20 benchmark tests and 1,017 routine CPU tests passed in the working tree
+based on `c5dfb4f`.
+
+December 17, 2026: The [benchmark evidence recorder](VALIDATION_PLAN.md#raw-run-evidence)
+writes per-attempt timing, counts and outcomes, run provenance, and absolute
+50 ms NVML samples with phase labels and gaps. All 18 benchmark tests and
+1,017 routine CPU tests passed in the working tree based on `c5dfb4f`.
+The benchmark tests use mocked NVML. Live sampling and the paired T4 pilot
+remain unverified.
+
 December 17, 2026: The [offered-load schedule tool](../benchmarks/schedules/generate.py)
 generates seeded Poisson arrival offsets and replays the same saved offsets
 against the same workload on both backends. All 16 benchmark-client and
 schedule tests passed on CPU in the working tree based on `576b677`. A CLI
 smoke generated 100 arrivals for the frozen short workload and matched its
-documented hash. The paired live T4 pilot and official offered-rate grid
-remain open. The next benchmark task is capturing complete run evidence.
+documented hash. The routine CPU suite passed 1,016 tests and failed one
+service rendering-failure test, which passed on isolated retry. The paired
+live T4 pilot and official offered-rate grid
+remain open.
 
 December 17, 2026: The [external benchmark client](../benchmarks/client.py)
 uses one scheduler, SSE parser, clock, deadline policy and result schema for

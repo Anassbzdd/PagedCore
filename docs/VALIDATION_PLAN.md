@@ -545,6 +545,27 @@ Optionally run Hugging Face `generate` as a **single-request diagnostic baseline
 
 Record the HF baseline's resolved attention backend and math settings as optional diagnostic metadata. If using a different backend for latency, freeze and name that difference; do not attribute it to PagedCore paging.
 
+### Raw run evidence
+
+Use [capture_run](../benchmarks/evidence.py) once per backend repetition. Enter
+the capture before launching the server so its first NVML reading is the idle
+baseline. Supply the actual command arguments (including relevant environment
+overrides), environment metadata and one-based position in the executed run
+order. Once the server is ready, call `begin_warmup(engine_settings=...)` with
+the resolved settings, warm up, then call `measure(base_url)` with the server
+URL. Use a fresh output path under `results/` for each run. Keep launch metadata
+and settings free of request content and raw logs.
+
+The JSONL contains the Git revision and dirty flag, lock and input hashes,
+phase boundaries, request records, and absolute device-used bytes. Workload
+hashes use the canonical LF text and schedule hashes use the exact file bytes.
+Request records are written as attempts finish and joined to the frozen
+schedule by request ID. A cancelled attempt that never dispatched has null
+dispatch and deadline timestamps. VRAM records carry nominal and actual
+timestamps on the same monotonic clock as the client. Missed ticks appear as
+gaps and failed reads carry a null byte count and an error reason. The final
+record distinguishes a fully collected measurement from an interrupted run.
+
 ### Client timing and accounting
 
 All primary comparisons use the same external client and one monotonic clock. Record scheduled arrival, actual dispatch, first/last observed output, observed output-event gaps, terminal receipt or failure/timeout, verified token counts and statuses. Report dispatch lag; a client that cannot sustain the schedule cannot certify the offered-rate cell. Do not cap client concurrency, but report resource exhaustion as a failed attempt rather than dropping it.
@@ -554,6 +575,30 @@ For comparison, an output event is a nonempty generated text delta for both adap
 Client ITL pools gaps between consecutive observed output events. Stream events, model tokens and network reads are distinct: one output event may carry multiple tokens and one network read may contain several events. Never manufacture per-token timestamps by retokenizing text or assigning zero gaps within a chunk. Verify counts from backend completion metadata and PagedCore event indices while retaining only counts/times, not token IDs or generated text. Report stream granularity and missing usage/count metadata; invalidate a count-dependent cell when counts cannot be established. Internal model-token ITL must be labeled separately.
 
 The throughput interval starts at the first scheduled measured arrival and ends at the last terminal/deadline, including dispatch lag and drain. Publish interval bounds, offered-window duration and drain duration. `output_tok_per_s = completed_requests_emitted_tokens / interval_seconds`; `achieved_req_per_s = completed_requests / interval_seconds`. Report partial tokens from failed/cancelled attempts separately. Require `attempted = completed + rejected + failed`, with timeouts/cancellations/client failures included in failed and explicit subcounts. Successful latency summaries always appear beside all outcome counts.
+
+Use [analyze_run(path)](../benchmarks/analysis.py) to summarize one complete
+evidence file. It checks that every scheduled request has one result and
+returns a JSON-serializable summary. The percentiles use nearest rank and
+share the metric's observation `count`. Below 1,000 observations, `p99` is
+`null` and `p99_reason` is `insufficient_sample`. Latency uses completed
+requests, while dispatch lag includes every dispatched attempt.
+Throughput uses the recorded deadline for timeouts and the terminal time
+for other outcomes. The VRAM summary reports valid samples, read failures
+and sampled peaks for the full active run and each phase. The pre-start
+idle reading supplies the baseline.
+
+Use [analyze_repetitions(paths)](../benchmarks/analysis.py) for one backend,
+workload, and offered rate. Group files by offered rate using the frozen
+schedules. The analyzer checks that the files share a backend and workload
+and have distinct schedule hashes. It pools latency observations across the
+repetitions and keeps the individual summaries with their outcome counts.
+For each throughput metric, it uses seed 0 to generate 10,000 resamples and
+computes their means. Each resample draws with replacement from the observed
+rates and has the same size as the original set of repetitions.
+The 2.5th and 97.5th percentiles of those means form the 95% confidence
+interval. The summary reports the seed, resample count, and valid and missing
+repetition counts. A metric's interval is `null` when fewer than five
+repetitions were supplied or any repetition lacks that metric's rate.
 
 ### Mechanism experiments
 
