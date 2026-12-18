@@ -1,5 +1,15 @@
 # Implementation and evidence status
 
+December 18, 2026: The exploratory Kaggle T4 pilot at `24d73af` retained
+`pagedcore-p10-8-20261218T204816914900Z.zip`. PagedCore completed all 20
+sequential warmups (23.0–24.2 seconds per request). The 4 requests/s trial
+recorded 28 pending-queue rejections, 72 timeouts, and zero completions across
+100 attempts. vLLM exited during FlashInfer linking because the compiler
+could not find `-lcuda`. The [Kaggle notebook](../notebooks/benchmark_harness_kaggle.ipynb)
+now checks the linker before starting either server and uses eight short
+requests at 0.04 requests/s for the harness retry. The paired live comparison
+remains open.
+
 December 18, 2026: [Benchmark harness validation](VALIDATION_PLAN.md#harness-validation)
 passed 29 CPU tests on the working tree based on `24d73af`. A manual HTTP
 loopback comparison exercised both adapters with scripted streams and mocked
