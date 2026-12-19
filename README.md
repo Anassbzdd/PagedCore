@@ -174,7 +174,7 @@ and [contributor checks](CONTRIBUTING.md#selecting-test-suites).
 
 ## Benchmark reproduction
 
-The one-command benchmark runner and comparative results are pending. The
+The [one-command benchmark runner](docs/VALIDATION_PLAN.md#one-command-repetition) captures one repetition and writes raw and summarized results. Comparative results are pending. The
 protocol runs PagedCore and vLLM one at a time on the same idle T4 with pinned
 TinyLlama weights and tokenizer, FP16, and greedy decoding. The planned
 workloads pair about 128 prompt tokens with 32 output tokens and about 512

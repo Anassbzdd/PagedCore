@@ -1,5 +1,20 @@
 # Implementation and evidence status
 
+December 19, 2026: The benchmark repetition command is implemented with saved
+configuration, raw JSONL and JSON/Markdown summaries. Its orchestration has CPU
+test coverage with mocked GPU and server components. The archived T4 pilot
+used the notebook's orchestration, so the benchmark command still needs a
+live run. The official comparison remains open.
+
+December 19, 2026: The [paired diagnostic T4 pilot](../results/validation/pagedcore-p10-8-20261219T140752398687Z.zip)
+passed on clean source `24d73af`. Both backends completed all eight requests
+with 32 output tokens each against identical input and schedule hashes. Both
+saved summaries reproduced exactly from JSONL, and direct calculations from
+the raw records matched throughput, p95 TTFT and peak memory. On the same T4,
+PagedCore peaked at 11,097 MiB and the vLLM 0.21.0 wheel at `0.84` peaked at
+13,701 MiB, both below the 13,824 MiB ceiling. This closes P10.8 for the
+diagnostic pilot. The official comparison remains open.
+
 December 18, 2026: The exploratory Kaggle T4 pilot at `24d73af` retained
 `pagedcore-p10-8-20261218T204816914900Z.zip`. PagedCore completed all 20
 sequential warmups (23.0–24.2 seconds per request). The 4 requests/s trial
@@ -8,7 +23,7 @@ recorded 28 pending-queue rejections, 72 timeouts, and zero completions across
 could not find `-lcuda`. The [Kaggle notebook](../notebooks/benchmark_harness_kaggle.ipynb)
 now checks the linker before starting either server and uses eight short
 requests at 0.04 requests/s for the harness retry. The paired live comparison
-remains open.
+was completed by the December 19 diagnostic retry above.
 
 December 18, 2026: [Benchmark harness validation](VALIDATION_PLAN.md#harness-validation)
 passed 29 CPU tests on the working tree based on `24d73af`. A manual HTTP
@@ -126,7 +141,7 @@ non-root GPU verification. Source HEAD was `ac6ac0908a67f812cccd4fd79193583d10b8
 with pre-existing changes in the validation plan and service lifespan test;
 the lock SHA-256 was `46700b60b0a8d492fc673aec8a0e12c27ae43124dd8e194f8c754dbd6ca7ea48`.
 
-Updated December 14, 2026. **The next implementation gate is P8.6, worst-case workspace validation on T4.**
+Updated December 19, 2026. **The next implementation gate is P8.6, worst-case workspace validation on T4.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -216,12 +231,16 @@ for the exact replay notebook and the command to package changed source.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 
-- **P8.7** has a [CPU-tested service soak harness](../tests/service/test_lifespan.py)
-  on the December 14 working tree based on `3494fdd`. The fake-model rehearsal
-  passed three service lifespan cycles, including queue rejection, disconnect
-  cleanup and recovery from an injected post-write failure. All 78 service tests
-  and 1,017 routine non-GPU tests passed. The [T4 procedure](VALIDATION_PLAN.md#t4-service-soak-and-fault-run)
-  is ready. Real-device memory stability and the P8.7 evidence gate remain open.
+- **P8.7** remains open. The December 14 CPU rehearsal passed three lifespan
+  cycles. The first T4 attempt injected a CUDA prefill exception and correctly
+  stopped the worker. The [current soak test](../tests/service/test_lifespan.py)
+  uses a malformed decode result after a real KV write to exercise recovery
+  at the request level. The reported retry completed 20 waves in its first
+  cycle and failed memory admission during the second startup. The recorded
+  first stop had 32 MiB allocated and 10,606 MiB reserved, consistent with
+  PyTorch retaining cached allocations. No complete retry ZIP was found in the
+  December 19 review. The [T4 soak](VALIDATION_PLAN.md#t4-service-soak-and-fault-run)
+  still needs three completed cycles with comparable memory samples.
 
 ## Saved T4 observations
 

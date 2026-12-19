@@ -675,3 +675,39 @@ After that release, consider preemption/recomputation, chunked prefill, copy-on-
 2. **Official measurement entry:** P3-P8 correctness, lifecycle/service, privacy and memory gates pass on attributable source; CPU CI/T4 reports exist; direct Linux/T4 service smoke and P10 synthetic/pilot checks pass. Freeze inputs, versions, grid, run order, deadlines and analysis definitions before comparative runs.
 3. **Portfolio demonstration:** publish attributable correctness evidence, official raw/summarized measurements, mechanism experiments and a profile-backed technical report explaining a gap or failure. No speed target or additional serving feature is required.
 4. **Artifact release:** finish distribution and direct-install checks, final documentation and the release checklist; tag the exact tested source and publish installable artifacts/checksums. Run the post-release smoke separately. Release completion is distinct from the earlier technical demonstration.
+
+### One-command repetition
+
+Prepare a saved schedule using the offered-load command above. Create a JSON
+configuration with these fields (paths are relative to the working directory):
+
+```json
+{
+  "backend": "pagedcore",
+  "workload": "benchmarks/workloads/short.jsonl",
+  "schedule": "results/local/short-4rps-rep1.json",
+  "gpu_uuid": "GPU-replace-with-device-uuid",
+  "run_order": 1,
+  "server_command": ["uv", "run", "--no-sync", "pagedcore", "serve"],
+  "base_url": "http://127.0.0.1:8000",
+  "readiness_url": "http://127.0.0.1:8000/readyz",
+  "request_timeout_seconds": 600,
+  "startup_timeout_seconds": 600,
+  "environment": {"description": "replace with actual environment and version details"},
+  "engine_settings": {"description": "replace with resolved engine settings"}
+}
+```
+
+Run `uv run --no-sync python -m benchmarks.run --config results/local/run.json --output results/local/run-1`.
+The output directory must not already exist. The command records the idle GPU
+baseline, starts the supplied server, waits for HTTP 200 readiness, sends 20
+sequential excluded warmups, replays the saved schedule, stops the server and
+writes `config.json`, `raw.jsonl`, `summary.json` and `summary.md`. Keep configuration metadata free of prompts, generated text and secrets. A failed startup or warmup
+leaves incomplete raw evidence and does not produce a summary. The server's
+stdout and stderr are discarded; retain startup logs separately if required by
+the protocol. Supply the actual resolved settings and environment in the
+configuration; the runner does not discover or verify them. Use a free port,
+an idle GPU, and a fresh process for each run. For vLLM use its pinned command
+and readiness URL, and reuse the same workload and schedule. This command runs
+one repetition; official matrix selection, balanced ordering and repetition-level
+confidence intervals remain separate requirements.
