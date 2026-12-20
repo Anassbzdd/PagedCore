@@ -374,7 +374,10 @@ replace integrated pool/prefill, paged/batched or service measurements. Keep the
 8,192 MiB pool, 1,536 MiB margin and 32-active capacity provisional until the
 [combined memory gates](VALIDATION_PLAN.md#combined-memory-validation-before-capacity-freeze)
 pass on T4; repeat affected measurements after changing any of these values.
-If the requested KV pool does not fit in GPU memory, stop startup and show a clear error.
+If the initial free-memory check falls short, release unused PyTorch cached
+memory and measure again. This can recover capacity after a clean lifespan
+restart. If the request still exceeds device free memory, stop startup and
+show a clear error. Check the workspace margin again after pool allocation.
 
 The initial pool has 23,831 whole blocks. Thirty-two maximum-context reservations use at most 4,096 blocks (1,408 MiB), so the default active-slot limit binds before KV credits. The two fixed workloads reserve about 110 and 440 MiB at 32 active requests. These are derived upper bounds, not GPU measurements. Keep defaults provisional until measured; use separately labeled smaller-pool/mixed-length experiments to exercise credit pressure and FIFO blocking.
 

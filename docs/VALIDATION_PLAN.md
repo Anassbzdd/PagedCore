@@ -228,6 +228,9 @@ Capacity remains provisional until all of these have reviewed T4 evidence:
 If those runs expose OOMs, retries or unsafe headroom, raise the margin or lower
 the pool/active limit and repeat the affected tests before freezing capacity.
 Changing the pool, margin or active limit invalidates the relevant capacity result.
+The maximum-output recorder logs decode dispatch progress and retains the last
+dispatched step if it writes a partial report. Acceptance still requires the
+synchronized decode measurements, final ownership counts, and cleanup report.
 The November 22 review supplies the integrated paged/batched evidence. Final
 service memory and lifecycle evidence remains pending.
 

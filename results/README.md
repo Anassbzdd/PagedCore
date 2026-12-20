@@ -2,12 +2,15 @@
 
 Commit only reviewed, reproducible validation and benchmark evidence here.
 Generated local runs belong under `results/local/`, which is ignored by Git.
-There are no serving benchmarks or vLLM comparison results yet.
+The retained paired serving run is a diagnostic pilot. The official comparison
+is pending. See the [benchmark readiness audit](../docs/validation/2026-12-20-benchmark-readiness.md).
 
 ## Current evidence
 
 | Scope | Retained evidence | Boundary |
 |---|---|---|
+| December 19 paired benchmark pilot | [Raw JSONL, settings, and summaries](validation/pagedcore-p10-8-20261219T140752398687Z.zip) | Clean `24d73af`, one shared T4, eight short requests per backend at 0.04 requests/s. Both summaries replay exactly. The vLLM wheel used `0.84` and the notebook orchestrated the run. |
+| December 16 comparison preflight | [Paired probe and both memory settings](validation/2026-12-16-p10-1-kaggle-t4-087.zip) | The vLLM wheel passed the prompt and EOS probe at both settings. Its `0.90` attempt exceeded the 13,824 MiB device ceiling, while the `0.87` attempt stayed below it. The digest-pinned image still needs preflight. |
 | November 22 workspace and CUDA page reuse | [Review](../docs/validation/2026-11-22-paged-workspace-t4-review.md), [raw ZIP](validation/2026-11-22/pagedcore-workspace-qt3ndsf_.zip) | P5.7 passed on T4 with the configured 32 slots, 8,192 MiB pool and 1,536 MiB margin. Service memory and worker fault handling remain separate |
 | November 22 free-running generation | [Review](../docs/validation/2026-11-22-paged-generation-t4-review.md), [raw ZIP](validation/2026-11-22/pagedcore-generation-dqszdegg.zip) | All six token sequences and stop reasons match on T4. P5.6 generation behavior accepted. Eight score comparisons exceed the v3 bound, and the original notebook verdict remains failed |
 | Complete November 16 v3 paging accuracy | [Review](../docs/validation/2026-11-16-v3-complete-t4-review.md), [audit](validation/2026-11-16/v3-accuracy-complete-t4-review.json), [raw ZIP](validation/2026-11-16/pagedcore-accuracy-wt4lkx62.zip) | 830 CPU / ten T4 GPU passes, zero failures/errors/skips. All 45 numerical/greedy comparisons pass at actual requested lengths. P5.3/P5.4 complete under v3. Workspace/ordering, quality and release remain open |

@@ -67,18 +67,23 @@ async def run(config: dict, output: Path) -> None:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + startup_timeout
             async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
-                while True:
-                    if process.poll() is not None:
-                        raise RuntimeError("Server exited before readiness")
-                    try:
-                        response = await client.get(config["readiness_url"])
-                        if response.status_code == 200:
-                            break
-                    except httpx.HTTPError:
-                        pass
-                    if loop.time() >= deadline:
-                        raise TimeoutError("Server readiness deadline exceeded")
-                    await asyncio.sleep(0.5)
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        while True:
+                            if process.poll() is not None:
+                                raise RuntimeError("Server exited before readiness")
+                            try:
+                                response = await client.get(config["readiness_url"])
+                            except httpx.HTTPError:
+                                pass
+                            else:
+                                if response.status_code == 200:
+                                    if process.poll() is not None:
+                                        raise RuntimeError("Server exited before readiness")
+                                    break
+                            await asyncio.sleep(0.5)
+                except TimeoutError:
+                    raise TimeoutError("Server readiness deadline exceeded") from None
             capture.begin_warmup(engine_settings=config["engine_settings"])
             adapter = PagedCoreAdapter() if backend == "pagedcore" else VLLMAdapter()
             for index in range(20):

@@ -38,6 +38,7 @@ from pagedcore.engine_types import (
 from pagedcore.kv_cache import KVAllocator, KVStateError
 from pagedcore.measurements import WorkerMeasurements, analyze_internal_timing
 from pagedcore.requests import ActiveRequests, GenerationRequest, PendingRequests, RequestInput
+from pagedcore.weights import LayerWeights, TinyLlamaWeights
 from pagedcore.worker import WorkerTerminationRequired
 
 pytestmark = pytest.mark.service
@@ -380,12 +381,70 @@ async def test_request_churn_does_not_retain_requests_or_expand_metrics(
 
 
 @pytest.mark.asyncio
+@pytest.mark.integration
+async def test_http_generation_runs_owned_prefill_and_cached_decode(
+    streaming_tokenizer, monkeypatch
+):
+    # With zero residual projections, the untied head maps prompt -> 3 -> 7
+    # -> EOS. The value projection still populates KV at each consumed position.
+    width = 2048
+    norm = torch.ones(width, dtype=torch.float16)
+    dense_zero = torch.zeros((width, width), dtype=torch.float16)
+    kv_zero = torch.zeros((256, width), dtype=torch.float16)
+    value = kv_zero.clone()
+    value[0, :3] = 1
+    gate = torch.zeros((1, width), dtype=torch.float16)
+    layer = LayerWeights(norm, dense_zero, kv_zero, value, dense_zero, norm, gate, gate, gate.T)
+    embedding = torch.zeros((8, width), dtype=torch.float16)
+    head = torch.zeros_like(embedding)
+    for column, (source, target) in enumerate(((1, 3), (3, 7), (7, 2))):
+        embedding[source, column] = 1
+        head[target, column] = 1
+    weights = TinyLlamaWeights(embedding, (layer,) * 22, norm, head)
+    pool = torch.full((22, 2, 2, 16, 4, 64), torch.nan, dtype=torch.float16)
+    monkeypatch.setattr(
+        service.AutoTokenizer, "from_pretrained", lambda *a, **kw: streaming_tokenizer
+    )
+    monkeypatch.setattr(service, "load_weights", lambda: weights)
+    monkeypatch.setattr(service, "allocate_kv_pool", lambda config: pool)
+    app = service.create_app()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+        asyncio.timeout(20),
+    ):
+        response = await client.post("/v1/generate", json={"prompt": "prompt", "max_new_tokens": 3})
+        frames = parse_sse(response)
+        assert [event for event, _ in frames] == ["token", "token", "done"]
+        assert [payload["token_id"] for _, payload in frames[:-1]] == [3, 7]
+        assert frames[-1][1]["finish_reason"] == "eos"
+        assert frames[-1][1]["output_tokens"] == 2
+        runtime = app.state.runtime
+        await wait_for_capacity(client, active=0, pending=0)
+        assert runtime.worker.metrics_snapshot().capacity == CapacityCounts(2, 2, 0, 0, 0, 0)
+        assert runtime.streams_in_use == 0
+
+    values = pool[:, 1, :, :, 0, 0]
+    [written_block] = values.isfinite().any(dim=(0, 2)).nonzero().flatten().tolist()
+    assert torch.all(values[:, written_block, :3] > 0)
+    assert torch.isnan(values[:, written_block, 3:]).all()
+
+
+@pytest.mark.asyncio
 async def test_rendering_failure_closes_delivery_without_exposing_tokenizer_error(
     streaming_tokenizer, caplog, monkeypatch
 ):
+    generation_events = service._generation_events
+
+    async def render_after_completion(generation, tokenizer):
+        assert isinstance(await generation.wait_terminal(), GenerationCompleted)
+        async for event in generation_events(generation, tokenizer):
+            yield event
+
     def decode(*_args, **_kwargs):
         raise RuntimeError("private-rendering-diagnostic")
 
+    monkeypatch.setattr(service, "_generation_events", render_after_completion)
     monkeypatch.setattr(streaming_tokenizer, "decode", decode)
     logger = logging.getLogger("pagedcore.lifecycle")
     caplog.set_level(logging.INFO, logger=logger.name)

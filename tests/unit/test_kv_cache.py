@@ -95,10 +95,42 @@ def test_pool_rejects_insufficient_memory_before_allocating(
     config = PagedCoreConfig(kv_pool_mib=1, workspace_margin_mib=1)
     cuda_memory.return_value = (2 * 2**20 - 1, 16 * 2**30)
     allocation = Mock()
+    release_cached = Mock()
     monkeypatch.setattr(torch, "empty", allocation)
+    monkeypatch.setattr(torch.cuda, "empty_cache", release_cached)
     with pytest.raises(RuntimeError, match="do not fit"):
         allocate_kv_pool(config)
+    release_cached.assert_called_once_with()
+    assert cuda_memory.call_count == 2
     allocation.assert_not_called()
+
+
+def test_pool_rechecks_memory_after_releasing_unused_cuda_cache(
+    monkeypatch: pytest.MonkeyPatch, cuda_memory: Mock
+) -> None:
+    mib = 2**20
+    config = PagedCoreConfig(kv_pool_mib=1, workspace_margin_mib=1)
+    total = 16 * 2**30
+    cuda_memory.return_value = (2 * mib - 1, total)
+    pool = torch.empty(0)
+
+    def release_cached() -> None:
+        cuda_memory.return_value = (2 * mib, total)
+
+    def allocate(*args: object, **kwargs: object) -> torch.Tensor:
+        assert cuda_memory.return_value == (2 * mib, total)
+        cuda_memory.return_value = (mib, total)
+        return pool
+
+    release = Mock(side_effect=release_cached)
+    allocation = Mock(side_effect=allocate)
+    monkeypatch.setattr(torch.cuda, "empty_cache", release)
+    monkeypatch.setattr(torch, "empty", allocation)
+
+    assert allocate_kv_pool(config) is pool
+    release.assert_called_once_with()
+    allocation.assert_called_once()
+    assert cuda_memory.call_count == 3
 
 
 def test_pool_rejects_insufficient_margin_after_allocating(

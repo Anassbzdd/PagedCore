@@ -1,0 +1,138 @@
+{
+  "date_utc": "2026-12-20",
+  "source_head": "c42b3dcb91f6fe4962590e1bf868f5ed694c2ed3",
+  "source_dirty": true,
+  "uv_lock_sha256": "729932b437a35b0753e4592d9dd5dbdf56ac347e78e235242a124e486eb69dd4",
+  "scope": "Frozen Linux x86-64 CUDA runtime requirements evaluated under Ubuntu WSL2 with Python 3.11; no CUDA wheel installation or driver scan.",
+  "advisory_service": "PyPI",
+  "scanner": "pip-audit 2.10.1",
+  "export_command": "uv export --frozen --extra cuda --no-dev --no-emit-project --no-hashes",
+  "audit_options": "--disable-pip --no-deps --progress-spinner off --timeout 15 --format json",
+  "dependencies_reported": 56,
+  "audited_dependencies": 55,
+  "frozen_advisory_entries": 68,
+  "frozen_findings": [
+    {
+      "name": "certifi",
+      "version": "2026.7.22",
+      "advisory_ids": [
+        "PYSEC-2026-4320",
+        "PYSEC-2026-4320"
+      ]
+    },
+    {
+      "name": "filelock",
+      "version": "4.0.6",
+      "advisory_ids": [
+        "CVE-2026-112907",
+        "CVE-2026-112908",
+        "CVE-2026-112909",
+        "CVE-2026-112910",
+        "CVE-2026-112911",
+        "CVE-2026-112912",
+        "CVE-2026-112913",
+        "CVE-2026-112915",
+        "CVE-2026-112934",
+        "CVE-2026-112935",
+        "CVE-2026-112936",
+        "CVE-2026-112938",
+        "CVE-2026-112939",
+        "CVE-2026-112940",
+        "CVE-2026-144333",
+        "CVE-2026-144334",
+        "CVE-2026-144335",
+        "CVE-2026-144336",
+        "CVE-2026-144338",
+        "CVE-2026-144339",
+        "CVE-2026-144340",
+        "CVE-2026-144342",
+        "CVE-2026-144352",
+        "CVE-2026-144353",
+        "CVE-2026-144381",
+        "CVE-2026-144382",
+        "CVE-2026-144383",
+        "CVE-2026-144384",
+        "CVE-2026-144385",
+        "CVE-2026-144386",
+        "CVE-2026-144387",
+        "CVE-2026-144388",
+        "CVE-2026-144389",
+        "CVE-2026-144391",
+        "CVE-2026-144392",
+        "CVE-2026-144393",
+        "CVE-2026-144394",
+        "CVE-2026-144395",
+        "CVE-2026-144403",
+        "CVE-2026-144404",
+        "CVE-2026-144405"
+      ]
+    },
+    {
+      "name": "setuptools",
+      "version": "84.0.0",
+      "advisory_ids": [
+        "GHSA-xmj3-9gf7-h52w"
+      ]
+    },
+    {
+      "name": "transformers",
+      "version": "4.52.4",
+      "advisory_ids": [
+        "PYSEC-2025-211",
+        "PYSEC-2025-212",
+        "PYSEC-2025-213",
+        "PYSEC-2025-214",
+        "PYSEC-2025-215",
+        "PYSEC-2025-216",
+        "PYSEC-2025-217",
+        "PYSEC-2025-218",
+        "PYSEC-2026-1980",
+        "PYSEC-2026-1980",
+        "PYSEC-2026-1981",
+        "PYSEC-2026-1981",
+        "PYSEC-2026-1983",
+        "PYSEC-2026-1983",
+        "PYSEC-2026-1988",
+        "PYSEC-2026-1988",
+        "PYSEC-2026-2288",
+        "PYSEC-2026-2288",
+        "PYSEC-2026-2289",
+        "PYSEC-2026-2289",
+        "PYSEC-2026-2290",
+        "PYSEC-2026-2290",
+        "PYSEC-2026-3929",
+        "PYSEC-2026-4174"
+      ]
+    }
+  ],
+  "skips": [
+    {
+      "name": "torch",
+      "skip_reason": "Dependency not found on PyPI and could not be audited: torch (2.7.1+cu126)"
+    }
+  ],
+  "upstream_torch_check": [
+    {
+      "name": "torch",
+      "version": "2.7.1",
+      "advisory_ids": [
+        "PYSEC-2025-193",
+        "PYSEC-2025-194",
+        "PYSEC-2025-195",
+        "PYSEC-2025-203",
+        "PYSEC-2025-204",
+        "PYSEC-2025-206",
+        "PYSEC-2026-139",
+        "PYSEC-2026-1856",
+        "PYSEC-2026-1970",
+        "PYSEC-2026-1970",
+        "PYSEC-2026-2286"
+      ]
+    }
+  ],
+  "raw_sha256": {
+    "linux_cuda": "0996dde543b00c653e9eb7728359b02ccee415cb83fc8dbc5dc20e6d0fd90be7",
+    "upstream_torch": "adee69d6fa3ebc66a5fbb74c577b92711ffd0d701b8c4b03f5ca5b4111d08981"
+  },
+  "interpretation": "Severity, applicability, and remediation need review. The upstream PyTorch check does not establish coverage of the CUDA wheel."
+}

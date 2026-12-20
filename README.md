@@ -161,9 +161,12 @@ uv run --no-sync python -m ruff format --check .
 uv run --no-sync python -m ruff check .
 uv run --no-sync python -m mypy --strict src/pagedcore
 uv run --no-sync python -m pytest -m "not gpu and not benchmark" -ra
+uv run --no-sync python -m pytest -m "benchmark and not gpu" -ra
 ```
 
 CPU tests exercise allocator, scheduler and HTTP behavior with CPU fixtures.
+The benchmark suite also starts a loopback HTTP subprocess and checks raw
+records and summaries with simulated GPU memory samples.
 From a clean Linux checkout with a T4 at GPU index `0`, run
 `bash scripts/validate_t4.sh` to collect CPU and GPU test reports, source and
 device details, and reference checks. For focused paged
@@ -174,21 +177,28 @@ and [contributor checks](CONTRIBUTING.md#selecting-test-suites).
 
 ## Benchmark reproduction
 
-The [one-command benchmark runner](docs/VALIDATION_PLAN.md#one-command-repetition) captures one repetition and writes raw and summarized results. Comparative results are pending. The
-protocol runs PagedCore and vLLM one at a time on the same idle T4 with pinned
-TinyLlama weights and tokenizer, FP16, and greedy decoding. The planned
-workloads pair about 128 prompt tokens with 32 output tokens and about 512
-with 128. Both servers receive the same raw prompts on shared arrival
-schedules. Verify identical tokenized prompt IDs and exact output lengths.
-Retain raw timings and all request outcomes, along with throughput and sampled
-GPU memory at each offered load.
-See the [benchmark protocol](docs/VALIDATION_PLAN.md#benchmark-protocol) for
-the workload, settings, and evidence required for official runs.
+The runner captures one repetition from a saved [run configuration and
+arrival schedule](docs/VALIDATION_PLAN.md#one-command-repetition).
+
+```bash
+uv run --no-sync python -m benchmarks.run --config results/local/run.json --output results/local/run-1
+```
+
+The [protocol](docs/VALIDATION_PLAN.md#benchmark-protocol) pairs PagedCore and
+vLLM on the same idle T4 using the pinned TinyLlama weights and tokenizer, FP16,
+greedy decoding, and identical prompts and arrival schedules. The runner
+writes raw request outcomes, sampled device memory, and JSON and Markdown
+summaries.
+
+**Official benchmark pending.** The [readiness audit](docs/validation/2026-12-20-benchmark-readiness.md)
+tracks the open service, memory, and comparison checks.
 
 ## Validation results
 
 | Evidence | What the recorded run establishes |
 | --- | --- |
+| [December 20 CPU audit](docs/validation/2026-12-20-benchmark-readiness.md#local-verification) | 1,052 non-GPU tests passed, including a request through FastAPI, owned paged prefill and decode with synthetic weights, SSE, and KV cleanup. The suite also covers the startup memory retry and the benchmark runner through a scripted HTTP subprocess. |
+| [December 19 diagnostic T4 benchmark](results/validation/pagedcore-p10-8-20261219T140752398687Z.zip) | PagedCore and the vLLM 0.21.0 wheel at `0.84` each completed 8/8 short requests with 32 output tokens per request. Sampled device peaks were 11,097 and 13,701 MiB respectively. Both summaries reproduce from the raw records. This pilot validates harness behavior at one low offered rate. |
 | [December 16 direct install on T4](results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json) and [service log](results/validation/2026-12-16-p95-direct-t4/direct.log) | At `29d9ff8`, a clean Linux install with a cold model cache passed readiness, health, metrics, one streamed token and graceful shutdown using one visible T4. |
 | [November 16 paging accuracy on T4](docs/validation/2026-11-16-v3-complete-t4-review.md) | Ten GPU tests passed. All 45 cached-decode comparisons met the recorded v3 bounds, with matching greedy choices on shared token histories. |
 | [November 22 generation on T4](docs/validation/2026-11-22-paged-generation-t4-review.md) | All six token sequences and stop reasons matched the contiguous reference. Eight logit comparisons exceeded the notebook's bound. |

@@ -1,5 +1,19 @@
 # Implementation and evidence status
 
+December 20, 2026: The [benchmark readiness audit](validation/2026-12-20-benchmark-readiness.md)
+of the working tree based on `c42b3dc` found that official measurement entry
+remains blocked. Pool startup now retries its free-memory check after clearing
+unused PyTorch cached memory when needed. CPU tests cover recovery and continued
+rejection when headroom is insufficient. The maximum-output recorder now
+reports dispatch progress. The repetition runner now enforces its startup
+deadline during readiness requests and has CPU loopback coverage.
+A CPU HTTP test now exercises the owned prefill, cached decode, EOS, and
+KV cleanup with synthetic weights. The final non-GPU run passed 1,052 tests,
+including the benchmark suite.
+The [Linux/CUDA dependency scan](../results/validation/2026-12-20-linux-cuda-dependency-scan.json)
+ran against the frozen lock. Applicability review and remediation remain open.
+The next T4 gate is still maximum-output workspace validation.
+
 December 19, 2026: The benchmark repetition command is implemented with saved
 configuration, raw JSONL and JSON/Markdown summaries. Its orchestration has CPU
 test coverage with mocked GPU and server components. The archived T4 pilot
@@ -231,6 +245,12 @@ for the exact replay notebook and the command to package changed source.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 
+- On December 20, the [P8.6 T4 retry](../results/validation/pagedcore-maximum-output-20261220T143538413707Z.zip)
+  at clean `2352b8a` passed prefill again at 866 MiB reserved growth. The
+  operator interrupted the workload during paged attention in the 255-step
+  decode loop. The partial report has no completed-step count, final memory
+  samples, or cleanup result. The operator's console excerpt from a progress
+  retry ends at 95 steps dispatched and does not provide a final report.
 - **P8.7** remains open. The December 14 CPU rehearsal passed three lifespan
   cycles. The first T4 attempt injected a CUDA prefill exception and correctly
   stopped the worker. The [current soak test](../tests/service/test_lifespan.py)
@@ -238,9 +258,10 @@ for the exact replay notebook and the command to package changed source.
   at the request level. The reported retry completed 20 waves in its first
   cycle and failed memory admission during the second startup. The recorded
   first stop had 32 MiB allocated and 10,606 MiB reserved, consistent with
-  PyTorch retaining cached allocations. No complete retry ZIP was found in the
-  December 19 review. The [T4 soak](VALIDATION_PLAN.md#t4-service-soak-and-fault-run)
-  still needs three completed cycles with comparable memory samples.
+  PyTorch retaining cached allocations. Startup now retries after releasing
+  unused cache when device free memory is insufficient. The [T4 soak](VALIDATION_PLAN.md#t4-service-soak-and-fault-run)
+  still needs three completed cycles with comparable memory samples on the
+  corrected path.
 
 ## Saved T4 observations
 

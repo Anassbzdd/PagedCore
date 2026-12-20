@@ -31,9 +31,13 @@ def allocate_kv_pool(config: PagedCoreConfig, *, device: str | torch.device = "c
     margin_bytes = config.workspace_margin_mib * 2**20
     block_bytes = 22 * 2 * config.block_tokens * 4 * 64 * 2
     num_blocks = pool_bytes // block_bytes
-    free_bytes, _ = torch.cuda.mem_get_info(target)
-    if free_bytes < pool_bytes + margin_bytes:
-        raise RuntimeError("configured KV pool and workspace margin do not fit in GPU memory")
+    required_bytes = pool_bytes + margin_bytes
+    if torch.cuda.mem_get_info(target)[0] < required_bytes:
+        # A stopped worker can leave unused blocks in PyTorch's process cache.
+        # Return them to CUDA before deciding whether a new pool fits.
+        torch.cuda.empty_cache()
+        if torch.cuda.mem_get_info(target)[0] < required_bytes:
+            raise RuntimeError("configured KV pool and workspace margin do not fit in GPU memory")
 
     # Round down to whole blocks; never exceed the configured byte budget.
     pool = torch.empty(

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import torch
@@ -179,6 +180,32 @@ def _workspace(weights: TinyLlamaWeights, report: dict[str, Any]) -> bool:
     )
 
 
+def _decode_to_output_limit(
+    token_ids: Tensor,
+    weights: TinyLlamaWeights,
+    allocator: KVAllocator,
+    requests: tuple[RequestId, ...],
+    record: dict[str, Any],
+) -> Tensor:
+    steps = record["decode_steps"]
+    record["decode_steps_dispatched"] = 0
+    started = perf_counter()
+    print(f"Starting decode loop with {steps} steps.", flush=True)
+    logits: Tensor | None = None
+    for step in range(1, steps + 1):
+        logits = decode_paged(token_ids, weights, allocator, requests)
+        token_ids = logits[:, -1].argmax(dim=-1, keepdim=True)
+        record["decode_steps_dispatched"] = step
+        if step <= 3 or step % 5 == 0 or step == steps:
+            print(
+                f"Decode steps dispatched {step}/{steps} after {perf_counter() - started:.1f}s",
+                flush=True,
+            )
+    if logits is None:
+        raise RuntimeError("maximum-output decode had no decode steps")
+    return logits
+
+
 def _maximum_output(weights: TinyLlamaWeights, report: dict[str, Any]) -> bool:
     """Measure the longest request at the full active limit, including its decode tail."""
     config = PagedCoreConfig()
@@ -259,17 +286,13 @@ def _maximum_output(weights: TinyLlamaWeights, report: dict[str, Any]) -> bool:
     }
     report["runs"].append(decode_record)
 
-    def decode_to_output_limit() -> Tensor:
-        token_ids = decode_input_tokens
-        logits: Tensor | None = None
-        for _ in range(config.max_new_tokens - 1):
-            logits = decode_paged(token_ids, weights, allocator, requests)
-            token_ids = logits[:, -1].argmax(dim=-1, keepdim=True)
-        if logits is None:
-            raise RuntimeError("maximum-output decode had no decode steps")
-        return logits
-
-    _measure(decode_record, margin, decode_to_output_limit)
+    _measure(
+        decode_record,
+        margin,
+        lambda: _decode_to_output_limit(
+            decode_input_tokens, weights, allocator, requests, decode_record
+        ),
+    )
     after_decode = allocator.capacity()
     decode_record["capacity_after"] = asdict(after_decode)
     decode_record["passed"] &= (
