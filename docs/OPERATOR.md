@@ -73,7 +73,8 @@ Service soak and fault validation has a
 
 The [retained direct-install smoke](../results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json)
 records one streamed token and graceful shutdown at revision `29d9ff8`.
-Worst-case service memory, the long-running service soak and the CUDA
+The [December 21 T4 review](validation/2026-12-21-p8-6-maximum-output-t4.md) records the passing
+maximum-output workspace workload. The long-running service soak and the CUDA
 container smoke remain open. Check [current evidence](STATUS.md) before
 carrying a performance or memory claim across revisions or configurations.
 

@@ -197,6 +197,7 @@ tracks the open service, memory, and comparison checks.
 
 | Evidence | What the recorded run establishes |
 | --- | --- |
+| [December 21 maximum-output workspace on T4](docs/validation/2026-12-21-p8-6-maximum-output-t4.md) | P8.6 passed. At 32 active sequences, all 255 decode steps completed within the reserved-memory margin, with zero allocator retries or OOMs and complete KV cleanup. |
 | [December 20 CPU audit](docs/validation/2026-12-20-benchmark-readiness.md#local-verification) | 1,052 non-GPU tests passed, including a request through FastAPI, owned paged prefill and decode with synthetic weights, SSE, and KV cleanup. The suite also covers the startup memory retry and the benchmark runner through a scripted HTTP subprocess. |
 | [December 19 diagnostic T4 benchmark](results/validation/pagedcore-p10-8-20261219T140752398687Z.zip) | PagedCore and the vLLM 0.21.0 wheel at `0.84` each completed 8/8 short requests with 32 output tokens per request. Sampled device peaks were 11,097 and 13,701 MiB respectively. Both summaries reproduce from the raw records. This pilot validates harness behavior at one low offered rate. |
 | [December 16 direct install on T4](results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json) and [service log](results/validation/2026-12-16-p95-direct-t4/direct.log) | At `29d9ff8`, a clean Linux install with a cold model cache passed readiness, health, metrics, one streamed token and graceful shutdown using one visible T4. |
@@ -238,8 +239,8 @@ See the [stable error codes](docs/CONSTANTS.md#stable-error-codes).
 - Strict arrival order means a large request at the front can hold up smaller
   requests. Processing a whole prompt before the next decode step can delay
   tokens for requests already streaming.
-- Worst-case service memory, long-running T4 restart behavior, and the CUDA
-  container smoke still have open validation work. Held-out model quality,
+- Long-running T4 service soak and restart behavior and the CUDA container
+  smoke still have open validation work. Held-out model quality,
   comparative performance, and release acceptance are pending. See the
   [current evidence and open work](docs/STATUS.md).
 

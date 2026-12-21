@@ -231,8 +231,9 @@ Changing the pool, margin or active limit invalidates the relevant capacity resu
 The maximum-output recorder logs decode dispatch progress and retains the last
 dispatched step if it writes a partial report. Acceptance still requires the
 synchronized decode measurements, final ownership counts, and cleanup report.
-The November 22 review supplies the integrated paged/batched evidence. Final
-service memory and lifecycle evidence remains pending.
+The November 22 review supplies the integrated paged/batched evidence. The
+[December 21 T4 review](validation/2026-12-21-p8-6-maximum-output-t4.md) supplies P8.6 maximum-output
+evidence. P8.7 service soak and lifecycle evidence remains pending.
 
 ### T4 service soak and fault run
 

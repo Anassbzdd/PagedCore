@@ -5,6 +5,10 @@ based on `c42b3dc` and replayed retained evidence. Local testing used Windows an
 PyTorch `2.7.1+cpu`. The dependency scan ran in Ubuntu WSL2. All T4 results
 below come from archived runs or the operator's existing console output.
 
+December 21 follow-up. [P8.6 passed on T4](2026-12-21-p8-6-maximum-output-t4.md). The table preserves
+the December 20 audit findings. Official measurement entry remains blocked by
+the other open gates.
+
 | Gate | Evidence and verdict |
 | --- | --- |
 | P3 and AC-01 independent model correctness and quality | The [numerical policy](../NUMERICAL_POLICY.md) records component and scalar decoder evidence. Broader independent checkpoint coverage and the held-out vLLM quality study remain open. |

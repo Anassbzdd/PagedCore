@@ -1,5 +1,12 @@
 # Implementation and evidence status
 
+December 21, 2026. [P8.6 maximum-output workspace passed on one Tesla T4](validation/2026-12-21-p8-6-maximum-output-t4.md)
+on the recorded source snapshot based on `c42b3dc`. All 255 decode steps
+completed at 32 active sequences. The largest reserved increase was 938 MiB
+against the 1,536 MiB margin. Allocator retries and OOMs stayed at zero,
+and cleanup returned every KV block and active slot. P8.7 T4 soak and restart
+validation is the next gate.
+
 December 20, 2026: The [benchmark readiness audit](validation/2026-12-20-benchmark-readiness.md)
 of the working tree based on `c42b3dc` found that official measurement entry
 remains blocked. Pool startup now retries its free-memory check after clearing
@@ -12,7 +19,6 @@ KV cleanup with synthetic weights. The final non-GPU run passed 1,052 tests,
 including the benchmark suite.
 The [Linux/CUDA dependency scan](../results/validation/2026-12-20-linux-cuda-dependency-scan.json)
 ran against the frozen lock. Applicability review and remediation remain open.
-The next T4 gate is still maximum-output workspace validation.
 
 December 19, 2026: The benchmark repetition command is implemented with saved
 configuration, raw JSONL and JSON/Markdown summaries. Its orchestration has CPU
@@ -155,7 +161,6 @@ non-root GPU verification. Source HEAD was `ac6ac0908a67f812cccd4fd79193583d10b8
 with pre-existing changes in the validation plan and service lifespan test;
 the lock SHA-256 was `46700b60b0a8d492fc673aec8a0e12c27ae43124dd8e194f8c754dbd6ca7ea48`.
 
-Updated December 19, 2026. **The next implementation gate is P8.6, worst-case workspace validation on T4.**
 Phase 5 is complete for its tested scope. P5.6 retains the
 reported score differences.
 
@@ -203,7 +208,7 @@ for the exact replay notebook and the command to package changed source.
 ## Next implementation gate
 
 - **P8.5** is complete with December 13 CPU evidence. [Lifespan tests](../tests/service/test_lifespan.py) cover pending/active cleanup, shutdown waiting for preprocessing, cancellation of a blocked token send, and process escalation. Normal exit is checked for zero worker ownership and drained tokenizer jobs. The stuck subprocess records its graceful wait and external termination separately and verifies it remains alive with live resources after graceful waiting fails; the parent then terminates it. Forced termination is not counted as successful graceful cleanup. All 77 service tests, 1,015 routine non-GPU tests, Ruff, formatting, and strict mypy passed. T4 shutdown remains unvalidated.
-- **P8.6** remains open. The December 13 [initial T4 review](validation/2026-12-13-p8-6-initial-t4-review.md) and [raw ZIP](../results/validation/2026-12-13/pagedcore-workspace-khyui58u.zip) confirm one visible T4 and a passing 32-way workspace control: largest reserved growth was 1,184 MiB within the 1,536 MiB margin, with zero observed allocator retries/OOMs and zero cleanup ownership. The 1,792-token/256-output request also passed its prefill with 31 resident histories (866 MiB reserved growth; 3,366.81 MiB minimum sampled free memory), but its decode stopped before the first step because the validation harness passed `[1, 1]` token IDs instead of the required `[32, 1]` batch. The shape defect is fixed and has a CPU regression test. A December 14 retry used that corrected source snapshot, but failed before GPU inventory because `nvidia-smi` was not found; it contains no target or memory reports. See the [retry review](validation/2026-12-14-p8-6-no-gpu-retry.md) and [raw ZIP](../results/validation/2026-12-14/pagedcore-workspace-rkpgrj3c.zip). Select and restart with the Kaggle T4 accelerator, verify `nvidia-smi`, then rerun to collect decode and cleanup evidence. No margin or capacity change is justified by the incomplete runs.
+- **P8.6 passed** on December 21 for the recorded [maximum-output T4 workload](validation/2026-12-21-p8-6-maximum-output-t4.md). The [December 13 review](validation/2026-12-13-p8-6-initial-t4-review.md) retains the separate passing 32-way workspace control.
 
 - **P5.6** compares full paged and contiguous-reference generation for single
   and multiple requests, reused pages, end-of-sequence stopping and the output
@@ -245,12 +250,6 @@ for the exact replay notebook and the command to package changed source.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 
-- On December 20, the [P8.6 T4 retry](../results/validation/pagedcore-maximum-output-20261220T143538413707Z.zip)
-  at clean `2352b8a` passed prefill again at 866 MiB reserved growth. The
-  operator interrupted the workload during paged attention in the 255-step
-  decode loop. The partial report has no completed-step count, final memory
-  samples, or cleanup result. The operator's console excerpt from a progress
-  retry ends at 95 steps dispatched and does not provide a final report.
 - **P8.7** remains open. The December 14 CPU rehearsal passed three lifespan
   cycles. The first T4 attempt injected a CUDA prefill exception and correctly
   stopped the worker. The [current soak test](../tests/service/test_lifespan.py)

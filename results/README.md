@@ -9,6 +9,7 @@ is pending. See the [benchmark readiness audit](../docs/validation/2026-12-20-be
 
 | Scope | Retained evidence | Boundary |
 |---|---|---|
+| December 21 maximum-output workspace | [Review](../docs/validation/2026-12-21-p8-6-maximum-output-t4.md), [raw Kaggle ZIP](validation/2026-12-21/pagedcore-maximum-output-tgpvy9ec.zip) | P8.6 passed at 32 active sequences on one T4. The run completed all 255 decode steps, stayed within the 1,536 MiB margin, and released all KV ownership. |
 | December 19 paired benchmark pilot | [Raw JSONL, settings, and summaries](validation/pagedcore-p10-8-20261219T140752398687Z.zip) | Clean `24d73af`, one shared T4, eight short requests per backend at 0.04 requests/s. Both summaries replay exactly. The vLLM wheel used `0.84` and the notebook orchestrated the run. |
 | December 16 comparison preflight | [Paired probe and both memory settings](validation/2026-12-16-p10-1-kaggle-t4-087.zip) | The vLLM wheel passed the prompt and EOS probe at both settings. Its `0.90` attempt exceeded the 13,824 MiB device ceiling, while the `0.87` attempt stayed below it. The digest-pinned image still needs preflight. |
 | November 22 workspace and CUDA page reuse | [Review](../docs/validation/2026-11-22-paged-workspace-t4-review.md), [raw ZIP](validation/2026-11-22/pagedcore-workspace-qt3ndsf_.zip) | P5.7 passed on T4 with the configured 32 slots, 8,192 MiB pool and 1,536 MiB margin. Service memory and worker fault handling remain separate |
