@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import pickle
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,6 +15,8 @@ from tempfile import NamedTemporaryFile
 from typing import Any, cast
 
 import torch
+from safetensors import SafetensorError, safe_open
+from safetensors.torch import save_file
 from torch import Tensor
 
 from pagedcore.config import load_config
@@ -25,6 +26,7 @@ from pagedcore.verification import (
     TargetVerificationError,
     _download_pinned_snapshot,
     _validate_checkpoint,
+    _validate_snapshot_config,
 )
 
 
@@ -227,21 +229,27 @@ def compare_traces(actual: ReferenceTrace, expected: ReferenceTrace) -> dict[str
 
 def save_reference(path: Path, trace: ReferenceTrace, metadata: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "format_version": 1,
+    metadata_record = {
+        "format_version": 2,
         "metadata": metadata,
         "input_ids": trace.input_ids,
         "greedy_ids": trace.greedy_ids,
         "emitted_ids": trace.emitted_ids,
         "finish_reason": trace.finish_reason.value,
         "decoded_text": trace.decoded_text,
-        "tensors": trace.tensors,
     }
     # A failed write must not destroy an earlier usable reference.
-    with NamedTemporaryFile(dir=path.parent, suffix=".pt", delete=False) as temporary:
+    with NamedTemporaryFile(dir=path.parent, suffix=".safetensors", delete=False) as temporary:
         temporary_path = Path(temporary.name)
     try:
-        torch.save(payload, temporary_path)
+        save_file(
+            {
+                name: tensor.detach().cpu().contiguous().clone()
+                for name, tensor in trace.tensors.items()
+            },
+            temporary_path,
+            metadata={"record": json.dumps(metadata_record, allow_nan=False)},
+        )
         os.replace(temporary_path, path)
     finally:
         temporary_path.unlink(missing_ok=True)
@@ -249,10 +257,16 @@ def save_reference(path: Path, trace: ReferenceTrace, metadata: dict[str, Any]) 
 
 def load_reference(path: Path) -> tuple[ReferenceTrace, dict[str, Any]]:
     try:
-        data = torch.load(path, map_location="cpu", weights_only=True)
-    except (pickle.UnpicklingError, EOFError, RuntimeError) as error:
+        with safe_open(path, framework="pt", device="cpu") as artifact:
+            metadata = artifact.metadata() or {}
+            data = json.loads(metadata.get("record", ""))
+            if not isinstance(data, dict):
+                raise ValueError("unsupported reference artifact")
+            names = artifact.keys()
+            data["tensors"] = {name: artifact.get_tensor(name).clone() for name in names}
+    except (SafetensorError, ValueError, RuntimeError) as error:
         raise ValueError("invalid reference artifact") from error
-    if not isinstance(data, dict) or data.get("format_version") != 1:
+    if data.get("format_version") != 2:
         raise ValueError("unsupported reference artifact")
     for name in ("input_ids", "greedy_ids", "emitted_ids"):
         ids = data.get(name)
@@ -312,13 +326,16 @@ def run_oracle(
     if transformers.__version__ != "4.52.4" or torch.__version__.split("+")[0] != "2.7.1":
         raise ValueError("oracle requires the pinned Torch and Transformers versions")
     snapshot = _download_pinned_snapshot(import_module("huggingface_hub"), config)
+    _validate_snapshot_config(snapshot)
     settings = fixtures["tokenizer"]
     if settings["model_id"] != config.model_id or settings["revision"] != config.model_revision:
         raise ValueError("fixture model/tokenizer revision differs from the pinned target")
     for name, expected_hash in settings["source_sha256"].items():
         if hashlib.sha256((snapshot / name).read_bytes()).hexdigest() != expected_hash:
             raise ValueError("pinned tokenizer file hash mismatch")
-    tokenizer = transformers.AutoTokenizer.from_pretrained(str(snapshot), local_files_only=True)
+    tokenizer = transformers.AutoTokenizer.from_pretrained(
+        str(snapshot), local_files_only=True, trust_remote_code=False
+    )
     if type(tokenizer).__name__ != settings["tokenizer_class"]:
         raise ValueError("pinned tokenizer class mismatch")
     for name in ("add_bos_token", "add_eos_token", "bos_token_id", "eos_token_id", "vocab_size"):
@@ -329,6 +346,8 @@ def run_oracle(
         transformers.AutoModelForCausalLM.from_pretrained(
             str(snapshot),
             local_files_only=True,
+            trust_remote_code=False,
+            use_safetensors=True,
             torch_dtype=torch.float16,
             attn_implementation="eager",
         )

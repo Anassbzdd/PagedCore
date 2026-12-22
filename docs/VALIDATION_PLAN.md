@@ -233,7 +233,8 @@ dispatched step if it writes a partial report. Acceptance still requires the
 synchronized decode measurements, final ownership counts, and cleanup report.
 The November 22 review supplies the integrated paged/batched evidence. The
 [December 21 T4 review](validation/2026-12-21-p8-6-maximum-output-t4.md) supplies P8.6 maximum-output
-evidence. P8.7 service soak and lifecycle evidence remains pending.
+evidence. The [December 22 T4 soak review](validation/2026-12-22-p8-7-t4-soak.md)
+records a passing P8.7 test and the host memory follow-up used for acceptance.
 
 ### T4 service soak and fault run
 

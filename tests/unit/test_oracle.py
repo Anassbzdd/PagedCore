@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
 
 from pagedcore import cli, oracle
 from pagedcore.engine_types import FinishReason
@@ -354,9 +356,10 @@ def test_artifact_round_trip_uses_plain_tensor_records(tmp_path: Path) -> None:
     loaded, metadata = load_reference(path)
     assert metadata == {"scope": "synthetic", "settings": {"eager": True}}
     assert all(error == 0 for error in compare_traces(loaded, trace()).values())
-    torch.save({"format_version": 99}, path)
-    with pytest.raises(ValueError, match="unsupported"):
-        load_reference(path)
+    legacy = tmp_path / "legacy.pt"
+    torch.save({"format_version": 99}, legacy)
+    with pytest.raises(ValueError, match="invalid"):
+        load_reference(legacy)
 
 
 def test_failed_artifact_write_preserves_previous_reference(
@@ -367,11 +370,11 @@ def test_failed_artifact_write_preserves_previous_reference(
     save_reference(path, trace(), {})
     previous = path.read_bytes()
 
-    def fail(payload: Any, destination: Path) -> None:
+    def fail(payload: Any, destination: Path, **kwargs: Any) -> None:
         destination.write_bytes(b"partial write")
         raise OSError("injected failure")
 
-    monkeypatch.setattr(torch, "save", fail)
+    monkeypatch.setattr("pagedcore.oracle.save_file", fail)
     with pytest.raises(OSError, match="injected"):
         save_reference(path, trace(), {})
     assert path.read_bytes() == previous
@@ -392,9 +395,15 @@ def test_failed_artifact_write_preserves_previous_reference(
 def test_malformed_reference_records_fail(tmp_path: Path, field: str, value: Any) -> None:
     path = tmp_path / "reference.pt"
     save_reference(path, trace(), {})
-    payload = torch.load(path, weights_only=True)
-    payload[field] = value
-    torch.save(payload, path)
+    with safe_open(path, framework="pt", device="cpu") as artifact:
+        metadata = json.loads(artifact.metadata()["record"])
+        names = artifact.keys()
+        tensors = {name: artifact.get_tensor(name).clone() for name in names}
+    if field == "tensors":
+        tensors = {}
+    else:
+        metadata[field] = value
+    save_file(tensors, path, metadata={"record": json.dumps(metadata)})
     with pytest.raises(ValueError):
         load_reference(path)
 
@@ -458,6 +467,7 @@ def test_runner_pins_loading_and_retains_comparison_policy(
         ),
     )
     monkeypatch.setattr(oracle, "_download_pinned_snapshot", lambda *args: snapshot)
+    monkeypatch.setattr(oracle, "_validate_snapshot_config", lambda snapshot: None)
     monkeypatch.setattr(
         transformers.AutoTokenizer, "from_pretrained", lambda *args, **kwargs: tokenizer
     )
@@ -479,7 +489,13 @@ def test_runner_pins_loading_and_retains_comparison_policy(
     _, metadata = load_reference(second)
     assert calls[0] == (
         (str(snapshot),),
-        {"local_files_only": True, "torch_dtype": torch.float16, "attn_implementation": "eager"},
+        {
+            "local_files_only": True,
+            "trust_remote_code": False,
+            "use_safetensors": True,
+            "torch_dtype": torch.float16,
+            "attn_implementation": "eager",
+        },
     )
     assert metadata["math_settings"]["matmul_allow_tf32"] is False
     assert metadata["math_settings"]["deterministic_algorithms"] is True

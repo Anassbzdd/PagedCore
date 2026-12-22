@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
@@ -13,6 +14,15 @@ from pagedcore.determinism import inference_mode
 
 class TargetVerificationError(RuntimeError):
     """Raised when the configured target cannot satisfy the Phase 1 gate."""
+
+
+_PINNED_CONFIG_SHA256 = "486bedda3a6988332e60d9638a09ca4b260d34ebcf1b19e22cf3b140b63d8fe9"
+
+
+def _validate_snapshot_config(snapshot: Path) -> None:
+    # Transformers can interpret configuration fields as instructions to load code.
+    if hashlib.sha256((snapshot / "config.json").read_bytes()).hexdigest() != _PINNED_CONFIG_SHA256:
+        raise TargetVerificationError("pinned model configuration hash mismatch")
 
 
 def _load_runtime() -> tuple[Any, Any, Any]:
@@ -166,15 +176,19 @@ def verify_target(config: PagedCoreConfig | None = None) -> dict[str, Any]:
 
     try:
         snapshot = _download_pinned_snapshot(hub, resolved_config)
+        _validate_snapshot_config(snapshot)
         tokenizer = transformers.AutoTokenizer.from_pretrained(
             str(snapshot),
             use_fast=True,
             local_files_only=True,
+            trust_remote_code=False,
         )
         model = transformers.AutoModelForCausalLM.from_pretrained(
             str(snapshot),
             torch_dtype=torch.float16,
             local_files_only=True,
+            trust_remote_code=False,
+            use_safetensors=True,
         )
         model = model.to(device)
         model.eval()

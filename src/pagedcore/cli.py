@@ -213,7 +213,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fixtures", type=Path, default=Path("tests/fixtures/reference_prompts.json")
     )
     oracle.add_argument("--case", default="boundary_15")
-    oracle.add_argument("--output", type=Path, default=Path("results/local/reference.pt"))
+    oracle.add_argument("--output", type=Path, default=Path("results/local/reference.safetensors"))
     oracle.add_argument("--compare", type=Path, help="compare against a saved reference")
     serve = commands.add_parser(
         "serve", help="start the FastAPI inference server", argument_default=argparse.SUPPRESS

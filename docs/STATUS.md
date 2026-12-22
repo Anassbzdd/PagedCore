@@ -1,11 +1,22 @@
 # Implementation and evidence status
 
+December 22, 2026. The [P8.8 Linux runtime review](validation/2026-12-22-p8-8-linux-runtime-review.md)
+passed for the local pinned-model MVP. Dependency updates and safer reference
+loading address relevant exposure. Remaining advisories and the CUDA audit
+limitation are recorded in the review. Ruff, strict mypy and 1,021 CPU tests
+passed. No image scan or T4 validation was performed for this review.
+
+December 22, 2026. [P8.7 passed on one T4](validation/2026-12-22-p8-7-t4-soak.md)
+on `abe0e61`. All 60 waves completed with stable CUDA memory and zero live
+KV ownership at drain. A 12-cycle follow-up showed host RSS plateaus and
+reclaimable allocator memory. The diagnostic range flag remained false.
+
 December 21, 2026. [P8.6 maximum-output workspace passed on one Tesla T4](validation/2026-12-21-p8-6-maximum-output-t4.md)
 on the recorded source snapshot based on `c42b3dc`. All 255 decode steps
 completed at 32 active sequences. The largest reserved increase was 938 MiB
 against the 1,536 MiB margin. Allocator retries and OOMs stayed at zero,
 and cleanup returned every KV block and active slot. P8.7 T4 soak and restart
-validation is the next gate.
+validation subsequently passed on December 22.
 
 December 20, 2026: The [benchmark readiness audit](validation/2026-12-20-benchmark-readiness.md)
 of the working tree based on `c42b3dc` found that official measurement entry
@@ -250,17 +261,11 @@ for the exact replay notebook and the command to package changed source.
   [Validation plan](VALIDATION_PLAN.md#build-order)
   · [Acceptance traceability](TRACEABILITY.md) · [Numerical policy](NUMERICAL_POLICY.md)
 
-- **P8.7** remains open. The December 14 CPU rehearsal passed three lifespan
-  cycles. The first T4 attempt injected a CUDA prefill exception and correctly
-  stopped the worker. The [current soak test](../tests/service/test_lifespan.py)
-  uses a malformed decode result after a real KV write to exercise recovery
-  at the request level. The reported retry completed 20 waves in its first
-  cycle and failed memory admission during the second startup. The recorded
-  first stop had 32 MiB allocated and 10,606 MiB reserved, consistent with
-  PyTorch retaining cached allocations. Startup now retries after releasing
-  unused cache when device free memory is insufficient. The [T4 soak](VALIDATION_PLAN.md#t4-service-soak-and-fault-run)
-  still needs three completed cycles with comparable memory samples on the
-  corrected path.
+- **P8.7 passed** in the [December 22 T4 review](validation/2026-12-22-p8-7-t4-soak.md).
+  The full soak verified queue pressure, cancellation, recovery and cleanup.
+  The follow-up showed stable intervals, a subsequent RSS decrease and
+  substantial memory released by glibc trimming. The diagnostic 8 MiB range
+  check failed, so acceptance relies on the observed trend and trim evidence.
 
 ## Saved T4 observations
 

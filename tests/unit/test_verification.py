@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,10 +12,27 @@ from pagedcore.verification import (
     _download_pinned_snapshot,
     _validate_checkpoint,
     _validate_forward_logits,
+    _validate_snapshot_config,
     verify_target,
 )
 
 pytestmark = pytest.mark.unit
+
+
+def test_snapshot_config_rejects_modified_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pagedcore import verification
+
+    config = tmp_path / "config.json"
+    config.write_bytes(b"trusted config")
+    monkeypatch.setattr(
+        verification, "_PINNED_CONFIG_SHA256", hashlib.sha256(config.read_bytes()).hexdigest()
+    )
+    _validate_snapshot_config(tmp_path)
+    config.write_bytes(b"modified config")
+    with pytest.raises(TargetVerificationError, match="hash mismatch"):
+        _validate_snapshot_config(tmp_path)
 
 
 def _valid_model(
@@ -225,6 +243,7 @@ def test_verify_target_loads_both_files_from_the_pinned_snapshot(
 
     snapshot_path = tmp_path / MODEL_REVISION
     snapshot_path.mkdir()
+    monkeypatch.setattr(verification, "_validate_snapshot_config", lambda snapshot: None)
     tokenizer = _valid_tokenizer()
     model = _valid_model()
 
@@ -268,10 +287,14 @@ def test_verify_target_loads_both_files_from_the_pinned_snapshot(
         "revision": MODEL_REVISION,
     }
     tokenizer_loader.assert_called_once_with(
-        str(snapshot_path), use_fast=True, local_files_only=True
+        str(snapshot_path), use_fast=True, local_files_only=True, trust_remote_code=False
     )
     model_loader.assert_called_once_with(
-        str(snapshot_path), torch_dtype=torch.float16, local_files_only=True
+        str(snapshot_path),
+        torch_dtype=torch.float16,
+        local_files_only=True,
+        trust_remote_code=False,
+        use_safetensors=True,
     )
     assert manifest["checkpoint"]["tokenizer"]["resolved_revision"] == MODEL_REVISION
     assert manifest["provenance"]["git_revision"] == "test-commit"

@@ -1199,7 +1199,7 @@ async def test_readiness_follows_initialization_and_worker_shutdown(monkeypatch)
                 assert startup_steps == ["tokenizer", "weights", "pool"]
                 config = service.load_config()
                 load_tokenizer.assert_called_once_with(
-                    config.model_id, revision=config.model_revision
+                    config.model_id, revision=config.model_revision, trust_remote_code=False
                 )
                 load_weights.assert_called_once_with()
                 allocate_pool.assert_called_once_with(config)

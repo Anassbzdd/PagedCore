@@ -445,7 +445,9 @@ def _run_worker(
     if not initialized.set_running_or_notify_cancel():
         return
     try:
-        tokenizer = AutoTokenizer.from_pretrained(config.model_id, revision=config.model_revision)
+        tokenizer = AutoTokenizer.from_pretrained(
+            config.model_id, revision=config.model_revision, trust_remote_code=False
+        )
         model = PagedTokenModel(load_weights())
         allocator = KVAllocator(allocate_kv_pool(config))
         worker = WorkerIteration(pending, ActiveRequests(config), allocator, model)
