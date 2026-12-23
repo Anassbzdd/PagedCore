@@ -368,7 +368,7 @@ Add package-build, direct-service and benchmark smoke commands when those surfac
 
 The comparison uses the same pinned TinyLlama weights and tokenizer, FP16, one T4, 2,048-token context, greedy decoding, and fixed output length. Run PagedCore and vLLM as separate servers on the same otherwise-idle machine, one at a time. Use one benchmark client with backend adapters: PagedCore uses `/v1/generate`, and vLLM uses `/v1/completions` so no chat template is added. Both receive the same raw prompt strings, and server-side tokenization is included in client TTFT. The official vLLM benchmark documentation distinguishes TTFT, inter-token latency, and time per output token, so report these names precisely. [Source: vLLM benchmark documentation](https://docs.vllm.ai/en/latest/benchmarking/cli/).
 
-Pin and smoke-test the exact vLLM release on the T4. Its frozen command must explicitly set `--dtype half`, `--max-model-len 2048`, `--block-size 16`, `--gpu-memory-utilization 0.90`, and `--no-enable-prefix-caching`; record all resolved engine settings. Keep the pinned release's normal chunked-prefill, scheduler, kernel, and CUDA-graph defaults because vLLM is the production reference, then name those differences when analyzing the gap. Configure PagedCore to remain within the same 90% device-memory ceiling and publish both systems' configured KV bytes; observed peak VRAM is still reported rather than assumed equal. T4-class GPUs do not support BF16 in vLLM, so the explicit FP16 override is required for this checkpoint. [Source: vLLM CUDA platform dtype checks](https://docs.vllm.ai/en/latest/api/vllm/platforms/cuda/).
+Pin and smoke-test the exact vLLM release on the T4. Its frozen command must explicitly set `--dtype half`, `--max-model-len 2048`, `--block-size 16`, `--gpu-memory-utilization 0.84`, and `--no-enable-prefix-caching`; record all resolved engine settings. Keep the pinned release's normal chunked-prefill, scheduler, kernel, and CUDA-graph defaults because vLLM is the production reference, then name those differences when analyzing the gap. Configure PagedCore to remain within the same 90% device-memory ceiling and publish both systems' configured KV bytes; observed peak VRAM is still reported rather than assumed equal. T4-class GPUs do not support BF16 in vLLM, so the explicit FP16 override is required for this checkpoint. [Source: vLLM CUDA platform dtype checks](https://docs.vllm.ai/en/latest/api/vllm/platforms/cuda/).
 
 Create a checked-in workload file with deterministic prompts of approximately 128 and 512 tokenizer tokens. Use 32 and 128 generated tokens respectively. Enable `ignore_eos` in both servers and, if an optional Hugging Face baseline is reported, disable its EOS stopping so every system produces the fixed length. Verify actual prompt and output token counts; do not silently truncate. Hash the workload file and record its seed.
 
@@ -434,76 +434,125 @@ prompt IDs separately. [Pinned vLLM streaming implementation](https://github.com
 
 ### Comparison preflight
 
-The candidate is vLLM **0.21.0**, pinned to its Linux AMD64 image digest
-below. This release lists T4-class GPUs in its
-[installation requirements](https://docs.vllm.ai/en/v0.21.0/getting_started/installation/gpu/).
-The optional Hugging Face baseline is omitted. Use the same otherwise-idle
-x86-64 Linux host and the same T4 UUID for both servers. Use the
-[direct Linux/T4 smoke](../results/validation/2026-12-16-p95-direct-t4/deployment-smoke.json)
-as the PagedCore setup reference (Python 3.11.15, CUDA 12.6, driver 580.178.04).
-The vLLM launch requires Docker with NVIDIA Container Toolkit on that host.
-The comparison commands and resolved settings still require a fresh paired smoke.
+The official candidate is vLLM **0.21.0**, installed from the hash-pinned
+Linux AMD64 wheel in [the frozen environment](../benchmarks/environments/README.md).
+The December 23, 2026 owner-approved revision adopts Kaggle and utilization
+`0.84`; the absolute **90% sampled device-memory ceiling** remains required
+for each backend. The [revision review](validation/2026-12-23-p10-1-kaggle-protocol-review.md)
+retains the rationale and historical failures. This protocol adoption does not
+complete P10.1: the new notebook still needs an inspected paired T4 result.
 
-Run PagedCore from a clean comparison checkout using its frozen CUDA lock and
-an environment free of inherited `PAGEDCORE_*` overrides.
+Use [the standalone Kaggle preflight notebook](../notebooks/comparison_preflight_kaggle.ipynb)
+in a fresh session with Internet and a T4 accelerator. Run its code cell once,
+then download and review the final evidence ZIP even when a command fails.
+It bundles the exact source snapshot, base commit, modified-tree indicator and
+per-file hashes; no GitHub push is required. A clean identified checkout or
+this fully retained snapshot is required for attributable preflight evidence.
+Rebuild with `uv run --no-sync python -m scripts.build_comparison_notebook`
+after changes. Record the snapshot hash when reviewing the returned result.
+
+Use one otherwise-idle x86-64 Linux T4 for both backends, one at a time. Select
+its numeric CUDA index with `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and verify its UUID
+inside both runtimes; never assume numeric index zero names the same device in
+a changed environment. PagedCore uses its frozen `uv.lock` with Python 3.11.15,
+PyTorch `2.7.1+cu126` and CUDA 12.6. vLLM uses Python 3.12.3 and the complete
+186-package hash lock, including PyTorch `2.11.0+cu129`, CUDA 12.9 and
+Transformers 4.57.6. The installer is hash-pinned uv 0.11.27. Recreate both
+environments afresh, require wheel hashes for vLLM and run dependency checks;
+do not resolve or reuse an unverified environment during a preflight.
+
+The notebook tests the real driver-library link required by FlashInfer on
+Kaggle, clears inherited backend/allocator/serving overrides, disables request
+logging, and keeps the notebook kernel free of GPU tensors. It records explicit
+environment overrides, driver/library paths, package inventories, actual
+commands and effective settings. The earlier direct-install smoke used driver
+580.178.04; the fresh run records and validates compatibility of its actual
+host driver rather than claiming the host is reproducible from a Python lock.
+
+Equivalent launches, after creating the two frozen environments and selecting
+`T4_INDEX`, are:
 
 ```bash
-uv sync --frozen --extra cuda --no-default-groups --no-editable
-CUDA_VISIBLE_DEVICES="$T4_UUID" PAGEDCORE_KV_POOL_MIB=8192 \
-  PAGEDCORE_WORKSPACE_MARGIN_MIB=1536 PAGEDCORE_MAX_ACTIVE_SEQUENCES=32 \
-  PAGEDCORE_MAX_PENDING_REQUESTS=64 uv run --no-sync pagedcore serve
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$T4_INDEX" \
+  "$PC_ENV/bin/pagedcore" serve --host 127.0.0.1 --port 8000 \
+  --kv-pool-mib 8192 --workspace-margin-mib 1536 \
+  --max-active-sequences 32 --max-pending-requests 64
 ```
 
-Set `T4_UUID` to the selected UUID from `nvidia-smi -L`. PagedCore allocates
-23,831 whole 16-token FP16 blocks (8,589,836,288 bytes), rounded down from
-its 8 GiB budget. Confirm the resolved block count and check the 90% device
-memory ceiling on the target T4. The preflight and later measured runs must
-each satisfy the ceiling.
-
-Stop PagedCore and confirm the T4 returns to its idle memory baseline before
-starting vLLM. Use its normal scheduler, chunked-prefill, kernel and graph
-settings. The generation-config flag keeps checkpoint-level sampling or
-length defaults from changing the explicit request policy. The exact flags
-are documented in the [pinned CLI reference](https://docs.vllm.ai/en/v0.21.0/cli/serve/).
+PagedCore allocates 23,831 whole 16-token FP16 blocks (8,589,836,288 bytes).
+Confirm the resolved values. Stop it and confirm the selected T4 returns to
+its idle memory baseline with no compute processes before starting vLLM.
 
 ```bash
 model=TinyLlama/TinyLlama-1.1B-Chat-v1.0
 revision=af8e934848d8dd00074cc2cd8a40a9b05c3b011e
-image=vllm/vllm-openai@sha256:4ac9b7c6dabc3ec762c0edef4e9245abe98373844da91cc53ee42e5c58280c5b
-docker run --rm --gpus "device=$T4_UUID" --shm-size=1g \
-  -p 127.0.0.1:8001:8000 -v pagedcore-vllm-hf:/root/.cache/huggingface "$image" \
-  --model "$model" --tokenizer "$model" --revision "$revision" \
-  --tokenizer-revision "$revision" --tensor-parallel-size 1 \
-  --dtype half --max-model-len 2048 --block-size 16 \
-  --gpu-memory-utilization 0.90 --no-enable-prefix-caching --generation-config vllm
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$T4_INDEX" \
+  VLLM_SERVER_DEV_MODE=1 VLLM_LOGGING_LEVEL=INFO \
+  "$VLLM_ENV/bin/vllm" serve "$model" --host 127.0.0.1 --port 8001 \
+  --tokenizer "$model" --revision "$revision" --tokenizer-revision "$revision" \
+  --tensor-parallel-size 1 --dtype half --max-model-len 2048 --block-size 16 \
+  --gpu-memory-utilization 0.84 --no-enable-prefix-caching \
+  --generation-config vllm --no-enable-log-requests
 ```
 
-Once vLLM is healthy, run `uv run --no-sync python scripts/check_comparison.py`
-from the checkout. The probe uses the existing public fixtures and checks
-the IDs actually passed to vLLM generation against the PagedCore service's
-tokenization and the fixture IDs. These include the tokenizer's BOS token
-and omit automatic EOS insertion. The probe forces EOS so it can distinguish
-early stopping from reaching the requested output length. PagedCore's
-controlled EOS cases are covered by its existing CPU tests. Keep only the
-probe outcome in evidence.
+Keep vLLM's normal scheduler, chunked-prefill, kernel and graph settings;
+record the selected attention backend, scheduler limits, compilation/graph
+configuration, FP16 KV, GPU blocks and allocated KV bytes. Development mode
+exposes `/server_info` on localhost for settings capture and is frozen enabled
+for this preflight and subsequent local measurements. Never expose it publicly.
+The generation-config flag prevents checkpoint sampling/length defaults from
+changing the explicit request policy. All inherited overrides must be cleared
+as in the notebook; these launch examples alone do not establish that condition.
 
-Official requests use raw prompt strings. PagedCore sets `ignore_eos=true`
-and `max_new_tokens` to the workload output length. vLLM sets
-`add_special_tokens=true`, `temperature=0`, `ignore_eos=true` and
-`max_tokens` to the same length, with no prompt truncation or stop sequences.
-Both stream. The forced token and returned IDs are for the preflight only.
-Repeat the prompt ID check for the frozen workload before its pilot.
+The prior image digest
+`vllm/vllm-openai@sha256:4ac9b7c6dabc3ec762c0edef4e9245abe98373844da91cc53ee42e5c58280c5b`
+is historical provenance, not the official candidate. The December 16 wheel
+run at `0.90` remains a memory failure. The `0.87` smoke and `0.84` diagnostic
+pilot remain exploratory; neither becomes official evidence retroactively.
 
-Retain the actual launch commands, clean PagedCore commit and lock hash,
-image digest, host OS/kernel, GPU UUID and total memory, driver, Python,
-CUDA/PyTorch/Transformers versions and startup logs. Record the effective
-engine configuration for each server, including KV dtype, GPU blocks and
-allocated KV bytes, request limits and attention backend. For vLLM also
-record the resolved scheduler limits, chunked-prefill and graph settings.
-Confirm FP16 KV and the 2,048-token context, and check that the intended
-prompt/output lengths are accepted. Freeze the measured values with the
-environment and commands before official runs. A successful start alone
-does not establish compatibility.
+The Kaggle [idle diagnostic](validation/2026-12-23-p10-1-idle-accounting.md)
+observed 448 MiB of driver-reserved memory in legacy NVML used memory.
+NVML v2 reported zero used bytes and 448 MiB reserved, matching
+`nvidia-smi` at its displayed precision. For idle admission and cleanup,
+compare NVML v2 used bytes with the initial `nvidia-smi` baseline and require
+an empty compute-process list. Fail closed if v2 is unavailable. Retain
+driver-reserved bytes in idle observations. The absolute 90% ceiling still
+uses legacy NVML used bytes, including driver reservations, with no
+baseline subtraction for acceptance.
+
+The paired preflight requires:
+
+- PagedCore health/readiness/SSE smoke, frozen pool/request settings and zero
+  owned blocks, reserved credits, cached tokens, pending requests and active
+  sequences at drain.
+- All six public fixture prompt-ID and forced-EOS checks using
+  `scripts/check_comparison.py`, plus all 200 frozen workload prompt-ID checks
+  against the IDs actually passed to vLLM generation and PagedCore's tokenizer
+  path, including BOS and no automatic EOS. Returned IDs stay in memory only.
+- Twenty excluded short warmups and one streamed request from each workload
+  (128/32 and 512/128 prompt/output tokens) through each shared benchmark adapter,
+  with exact output counts and successful terminal framing. Retain every warmup
+  and probe request outcome, including failures, without text or token IDs.
+- Absolute legacy NVML samples every 50 ms covering idle, startup, prompt/EOS probes,
+  warmups, streamed generation and shutdown. Require all reads, gaps no greater
+  than 250 ms, observed usage at or below `0.90 * device_total_bytes`, and return
+  to the idle baseline after each server exits. A missing read, excessive gap,
+  forced kill or unresolved cleanup prevents an automatic pass. Retain partial
+  evidence even when startup or probes fail. Sampling may miss shorter peaks;
+  state this limitation and enforce the ceiling again in every measured run.
+- The source snapshot and hashes, both locks, actual installation/launch commands,
+  host OS/kernel, GPU UUID/total memory, driver, Python/CUDA/framework versions,
+  complete effective settings, startup logs, and content-free JSON reports.
+  The notebook ZIP includes checksums for its source snapshot and evidence files.
+
+Official requests use raw strings. PagedCore sets `ignore_eos=true` and
+`max_new_tokens` to the workload output length. vLLM sets
+`add_special_tokens=true`, `temperature=0`, `ignore_eos=true`, and `max_tokens`
+to the same length, with no truncation or stop sequences. Both stream. Forced
+EOS and returned token IDs are preflight probes only. A finite preflight pass
+is not proof of the long-run offered-load matrix or the other release gates.
+If memory acceptance fails, stop and review a new protocol version; do not
+automatically change utilization between measurement cells.
 
 ### Offered load
 

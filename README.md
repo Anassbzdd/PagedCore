@@ -190,6 +190,12 @@ greedy decoding, and identical prompts and arrival schedules. The runner
 writes raw request outcomes, sampled device memory, and JSON and Markdown
 summaries.
 
+The [official paired Kaggle preflight notebook](notebooks/comparison_preflight_kaggle.ipynb)
+bundles exact source and [frozen environments](benchmarks/environments/README.md).
+Enable Internet and a T4 in a fresh session, run the code cell, and retain its
+final ZIP. The candidate vLLM wheel uses `0.84`; both backends must remain below
+the same absolute 90% sampled memory ceiling. A fresh paired result is pending.
+
 **Official benchmark pending.** The [readiness audit](docs/validation/2026-12-20-benchmark-readiness.md)
 tracks the open service, memory, and comparison checks.
 

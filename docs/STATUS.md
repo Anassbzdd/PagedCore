@@ -1,5 +1,16 @@
 # Implementation and evidence status
 
+December 23, 2026. The [Kaggle protocol](validation/2026-12-23-p10-1-kaggle-protocol-review.md)
+pins vLLM 0.21.0 at `0.84` with the absolute 90% memory ceiling.
+The [initial T4 attempt](validation/2026-12-23-p10-1-kaggle-idle-failure.md)
+verified fresh installs, all 186 vLLM pins and 200 local workload counts,
+then stopped before either server launched. The [idle diagnostic](validation/2026-12-23-p10-1-idle-accounting.md)
+identified 448 MiB of driver reservations in legacy NVML used memory.
+The updated runner uses NVML v2 used memory for idle checks and retains
+legacy accounting for the ceiling. The [paired notebook](../notebooks/comparison_preflight_kaggle.ipynb)
+is prepared for another T4 run. P10.1 remains open pending a paired pass.
+Local validation is CPU-only.
+
 December 22, 2026. The [P8.8 Linux runtime review](validation/2026-12-22-p8-8-linux-runtime-review.md)
 passed for the local pinned-model MVP. Dependency updates and safer reference
 loading address relevant exposure. Remaining advisories and the CUDA audit
@@ -127,9 +138,9 @@ with `--gpu-memory-utilization 0.90`. The
 [0.87 retry](../results/validation/2026-12-16-p10-1-kaggle-t4-087.zip)
 passed the same six prompt ID and EOS checks on the same T4. It used
 29,357 FP16 KV blocks (10,581,671,936 bytes), peaked at 13,693 MiB
-across 865 samples, and returned to 0 MiB after shutdown. The official plan
-still pins 0.90. Adopting the wheel-based 0.87 configuration for official
-runs requires updating the protocol and freezing the tested environment.
+across 865 samples, and returned to 0 MiB after shutdown. The then-current plan pinned 0.90. The December 23 owner-approved revision
+adopts the wheel at 0.84 with a complete dependency lock; a fresh paired T4
+preflight remains required. The 0.87 result stays exploratory.
 
 December 16, 2026: P9.5 is complete for direct install. A clean Kaggle Linux
 checkout at `29d9ff8f4563911619cc2ba8f2a5b2b53a700eb2` passed with one
