@@ -15,6 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+MIN_INSTALL_FREE_BYTES = 1024**3
 GPU_CHECK = r"""
 import importlib.metadata as md
 import json, sys, torch, transformers
@@ -97,6 +98,17 @@ def prepare(output, workspace, uv):
 
     def save_report():
         (output / "setup.json").write_text(json.dumps(report, indent=2) + "\n")
+
+    def check_space(stage):
+        usage = shutil.disk_usage(workspace)
+        report.setdefault("disk_space", {})[stage] = {
+            "total_bytes": usage.total,
+            "free_bytes": usage.free,
+        }
+        save_report()
+        print(f"Disk space before {stage}: {usage.free / 1024**3:.1f} GiB free", flush=True)
+        if usage.free < MIN_INSTALL_FREE_BYTES:
+            raise RuntimeError("Insufficient disk space for installation")
 
     def run(label, command, *, env=None, cwd=ROOT, timeout=1800):
         command = list(map(str, command))
@@ -208,6 +220,7 @@ def prepare(output, workspace, uv):
         pc, vl = workspace / "pagedcore-env", workspace / "vllm-env"
         report["stage"] = "environment_installation"
         save_report()
+        check_space("pagedcore_install")
         run(
             "pagedcore-install",
             [
@@ -220,11 +233,15 @@ def prepare(output, workspace, uv):
                 "dev",
                 "--no-default-groups",
                 "--no-editable",
+                "--link-mode",
+                "hardlink",
                 "--python",
                 "3.11.15",
             ],
             env={**env, "UV_PROJECT_ENVIRONMENT": str(pc)},
         )
+        run("pagedcore-cache-clean", [uv, "cache", "clean"], env=env)
+        check_space("vllm_install")
         run("vllm-create", [uv, "venv", "--python", "3.12.3", vl], env=env)
         lock = ROOT / "benchmarks/environments/vllm-cu129.txt"
         run(
@@ -238,12 +255,16 @@ def prepare(output, workspace, uv):
                 "--require-hashes",
                 "--only-binary",
                 ":all:",
+                "--link-mode",
+                "hardlink",
                 "--torch-backend",
                 "cu129",
                 lock,
             ],
             env=env,
         )
+        run("vllm-cache-clean", [uv, "cache", "clean"], env=env)
+        check_space("preflight")
         report["lock_sha256"] = {
             "pagedcore": sha256((ROOT / "uv.lock").read_bytes()).hexdigest(),
             "vllm": sha256(lock.read_bytes()).hexdigest(),

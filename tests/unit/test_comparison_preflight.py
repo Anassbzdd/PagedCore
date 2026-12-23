@@ -190,6 +190,9 @@ def test_notebook_exports_bootstrap_failure_and_exact_source(tmp_path, monkeypat
     monkeypatch.setenv("PAGEDCORE_EVIDENCE_WORKDIR", str(tmp_path / "run"))
 
     def fail(*args, **kwargs):
+        run = next((tmp_path / "run").glob("pagedcore-comparison-*"))
+        (run / "installer").mkdir()
+        (run / "installer" / "temporary").write_text("partial install")
         raise subprocess.CalledProcessError(1, "install")
 
     monkeypatch.setattr(subprocess, "run", fail)
@@ -199,6 +202,9 @@ def test_notebook_exports_bootstrap_failure_and_exact_source(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="did not pass"):
         exec(compile(code, "preflight-cell", "exec"), {})
     archive = next((tmp_path / "run").glob("*.zip"))
+    run = next(p for p in (tmp_path / "run").glob("pagedcore-comparison-*") if p.is_dir())
+    assert not (run / "installer").exists()
+    assert (run / "source-snapshot.zip").exists()
     with ZipFile(archive) as evidence:
         status = json.loads(evidence.read("evidence/notebook-status.json"))
         assert status["status"] == "failed" and status["stage"] == "bootstrap_installation"

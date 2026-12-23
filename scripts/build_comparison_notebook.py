@@ -19,6 +19,7 @@ import io
 import json
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,7 @@ try:
     status["source_snapshot_sha256"] = SNAPSHOT_SHA256
     status["stage"] = "bootstrap_installation"
     installer = run_root / "installer"
-    bootstrap = [sys.executable, "-m", "pip", "--isolated", "install", "--require-hashes",
+    bootstrap = [sys.executable, "-m", "pip", "--isolated", "install", "--no-cache-dir", "--require-hashes",
                  "--only-binary", ":all:", "--target", str(installer), "-r",
                  str(source / "benchmarks/environments/uv-bootstrap.txt")]
     (evidence / "bootstrap-command.json").write_text(json.dumps(bootstrap) + "\n")
@@ -94,6 +95,15 @@ except BaseException as error:
     # Keep only the exception class; request content must not enter diagnostics.
     status["error_type"] = type(error).__name__
 finally:
+    # Release only this run's temporary installations before writing the ZIP,
+    # including when an install exhausted the filesystem.
+    for name in ("pagedcore-env", "vllm-env", "uv-cache", "hf", "vllm-cache", "installer"):
+        temporary = run_root / name
+        if temporary.is_dir() and not temporary.is_symlink():
+            try:
+                shutil.rmtree(temporary)
+            except OSError as error:
+                print(f"Could not clean {name}: {type(error).__name__}", flush=True)
     (evidence / "notebook-status.json").write_text(json.dumps(status, indent=2) + "\n")
     checks = {p.relative_to(run_root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(evidence.rglob("*")) if p.is_file()}

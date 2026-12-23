@@ -9,6 +9,10 @@ identified 448 MiB of driver reservations in legacy NVML used memory.
 The updated runner uses NVML v2 used memory for idle checks and retains
 legacy accounting for the ceiling. The [paired notebook](../notebooks/comparison_preflight_kaggle.ipynb)
 is prepared for another T4 run. P10.1 remains open pending a paired pass.
+The [subsequent attempt](validation/2026-12-23-p10-1-kaggle-disk-space.md)
+stopped during PagedCore installation because the filesystem was full.
+The notebook now records free disk space, clears its private UV cache between
+installs and removes its own temporary environments before packaging evidence.
 Local validation is CPU-only.
 
 December 22, 2026. The [P8.8 Linux runtime review](validation/2026-12-22-p8-8-linux-runtime-review.md)

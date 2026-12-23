@@ -460,6 +460,13 @@ PyTorch `2.7.1+cu126` and CUDA 12.6. vLLM uses Python 3.12.3 and the complete
 Transformers 4.57.6. The installer is hash-pinned uv 0.11.27. Recreate both
 environments afresh, require wheel hashes for vLLM and run dependency checks;
 do not resolve or reuse an unverified environment during a preflight.
+The notebook records free disk space before each installation and before
+the paired run. It uses hardlinks from its private UV cache and clears that
+cache after each environment installation. Before packaging evidence it removes
+only the temporary environments and caches created inside that run's private
+directory. Start with a fresh Kaggle session if earlier runs consumed storage.
+The disk check catches critically low space and cannot guarantee the full
+installation will fit.
 
 The notebook tests the real driver-library link required by FlashInfer on
 Kaggle, clears inherited backend/allocator/serving overrides, disables request
