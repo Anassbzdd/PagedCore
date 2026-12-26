@@ -439,8 +439,9 @@ Linux AMD64 wheel in [the frozen environment](../benchmarks/environments/README.
 The December 23, 2026 owner-approved revision adopts Kaggle and utilization
 `0.84`; the absolute **90% sampled device-memory ceiling** remains required
 for each backend. The [revision review](validation/2026-12-23-p10-1-kaggle-protocol-review.md)
-retains the rationale and historical failures. This protocol adoption does not
-complete P10.1: the new notebook still needs an inspected paired T4 result.
+retains the rationale and historical failures. The
+[inspected paired T4 result](validation/2026-12-26-p10-1-kaggle-preflight.md)
+satisfies P10.1 for this frozen configuration.
 
 Use [the standalone Kaggle preflight notebook](../notebooks/comparison_preflight_kaggle.ipynb)
 in a fresh session with Internet and a T4 accelerator. Run its code cell once,
